@@ -1,0 +1,79 @@
+{
+  "name": "@vocalstack/ai-sdk-provider",
+  "version": "0.0.1",
+  "description": "VocalStack provider for the AI SDK: transcription of files, links and live audio, and live speech translation with translated speech.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md",
+    "dist/**/*"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.12"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vocalstack/ai-sdk-provider.git"
+  },
+  "bugs": {
+    "url": "https://github.com/vocalstack/ai-sdk-provider/issues"
+  },
+  "homepage": "https://github.com/vocalstack/ai-sdk-provider#readme",
+  "keywords": [
+    "ai",
+    "ai-sdk",
+    "vercel",
+    "vocalstack",
+    "speech-to-text",
+    "transcription",
+    "speech-translation",
+    "translation",
+    "realtime",
+    "live"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "test:live": "vitest run --config vitest.live.config.ts",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "@ai-sdk/provider": "~4.0.40",
+    "@ai-sdk/provider-utils": "~5.0.91",
+    "@vocalstack/js-sdk": "^3.9.1",
+    "opus-decoder": "^0.7.12"
+  },
+  "peerDependencies": {
+    "ai": "^7.1.4",
+    "zod": "^3.25.76 || ^4.1.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.18.2",
+    "ai": "^7.1.4",
+    "tsup": "^8.5.1",
+    "typescript": "~5.9",
+    "vitest": "^5.1.2",
+    "ws": "^8.23.4",
+    "zod": "^4.1.8"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
