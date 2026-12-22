@@ -40,7 +40,7 @@ const DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024;
 const DOWNLOAD_REDIRECTS = 5;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 
-type DownloadFailure = 'dns' | 'scheme' | 'downgrade' | 'inside' | 'redirect_inside' | 'network' | 'bad_redirect' | 'too_many_redirects' | 'status';
+type DownloadFailure = 'dns' | 'scheme' | 'downgrade' | 'inside' | 'redirect_inside' | 'network' | 'bad_redirect' | 'too_many_redirects' | 'status' | 'too_large';
 
 type GenerateOptions = Omit<TranscriptionModelV4CallOptions, 'audio' | 'mediaType'>;
 
@@ -188,7 +188,7 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
 
   async doGenerateFromUrl(options: GenerateOptions & { audio: URL }): Promise<TranscriptionModelV4Result | undefined> {
     if (options.audio.protocol !== 'https:' && options.audio.protocol !== 'http:') return undefined;
-    await this.#prepare(options);
+    const prepared = await this.#prepare(options);
     if (localLink(options.audio)) {
       if (!this.config.downloadLinksLocally) {
         throw new InvalidArgumentError({
@@ -202,7 +202,7 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
       return this.#downloadAndTranscribe(options, 'The link points to an address on your own network, so the provider downloaded it and sent the bytes.', true);
     }
     const started = this.config.currentDate?.() ?? new Date();
-    const { warnings, session: base, keys, crop } = await this.#prepare(options);
+    const { warnings, session: base, keys, crop } = prepared;
     const request: SessionOptions = {
       ...base,
       input: { kind: 'url', url: options.audio.href, ...(crop != null && { crop }) },
@@ -299,7 +299,14 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
       await response.body?.cancel().catch(() => {});
       throw failed('status', response.status);
     }
-    const audio = await readResponseWithSizeLimit({ response, url, maxBytes: this.config.downloadMaxBytes ?? DOWNLOAD_MAX_BYTES });
+    let audio: Uint8Array;
+    try {
+      audio = await readResponseWithSizeLimit({ response, url, maxBytes: this.config.downloadMaxBytes ?? DOWNLOAD_MAX_BYTES });
+    } catch (e) {
+      if (options.abortSignal?.aborted) throw e;
+      const tooLarge = (e as { name?: unknown })?.name === 'AI_DownloadError' && /exceed|size|limit/i.test(String((e as Error)?.message));
+      throw tooLarge ? failed('too_large', response.status, false) : failed('network', response.status, true);
+    }
     const result = await this.doGenerate({ ...options, audio, mediaType: response.headers.get('content-type') ?? 'application/octet-stream' });
     return { ...result, warnings: [...result.warnings, { type: 'other', message: why }] };
   }

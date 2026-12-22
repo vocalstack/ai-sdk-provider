@@ -18,7 +18,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm install --no-save ai@latest
+      - run: npm update --ignore-scripts @ai-sdk/provider @ai-sdk/provider-utils @vocalstack/js-sdk
+      - run: npm install --no-save --ignore-scripts ai@latest
       - run: npm ls ai @ai-sdk/provider @ai-sdk/provider-utils || true
       - run: npm run typecheck
       - run: npm test

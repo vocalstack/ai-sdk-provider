@@ -35,6 +35,12 @@ export function parseOutputAudioFormat(format: { type: string; rate?: number } |
     return { kind: 'ogg', ...(asked != null && { askedRate: asked }) };
   }
   if (type === 'audio/pcm' || type === 'audio/l16') {
+    if (media.others.length > 0) {
+      throw new InvalidArgumentError({
+        argument: 'outputAudioFormat',
+        message: `VocalStack sends ${type} as 16-bit mono PCM described by its rate only; '${format.type}' has ${media.others.map((p) => `'${p}'`).join(', ')}, which it cannot honour.`,
+      });
+    }
     const rate = asked ?? 24000;
     if (!Number.isInteger(rate) || rate < PCM_RATES.min || rate > PCM_RATES.max) {
       throw new InvalidArgumentError({
@@ -113,6 +119,9 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
         details: 'Ogg Opus clips are sent as VocalStack makes them; the rate is not used. Ask for audio/pcm to get a set sample rate.',
       });
     }
+    if (!speak && opts.voiceCloning === true) {
+      warnings.push({ type: 'unsupported', feature: 'voiceCloning', details: 'No translated speech is made in this stream, so voiceCloning is not used.' });
+    }
     if (!speak && options.outputAudioFormat != null) {
       warnings.push({
         type: 'unsupported',
@@ -131,7 +140,7 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
       ...(source != null && { spokenLanguage: source }),
       ...(opts.speakerLabels != null && { speakerLabels: opts.speakerLabels }),
       ...(speak && { voice: [target] }),
-      ...(opts.voiceCloning != null && { voiceCloning: opts.voiceCloning }),
+      ...(speak && opts.voiceCloning != null && { voiceCloning: opts.voiceCloning }),
     };
 
     const config = this.config;
@@ -263,8 +272,6 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
               ...(output.kind === 'pcm' && { sampleRate: output.rate }),
               ...(output.kind === 'pcm' && !output.littleEndian && { byteOrder: 'big-endian' }),
             };
-            clips++;
-            clipSeconds += Number.isFinite(frame.durationS) ? frame.durationS : 0;
             const id = `${sessionId}:s${frame.sentenceId}:${frame.part ?? 0}`;
             const fetched = inline ? null : clipOf();
             fetched?.catch(() => {});
@@ -279,7 +286,11 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
               }
               try {
                 const bytes = pcm == null ? clip : await pcm.decode(clip);
-                if (bytes.byteLength > 0) enqueue({ type: 'audio', id, audio: bytes, providerMetadata: { vocalstack: meta } });
+                if (bytes.byteLength > 0) {
+                  enqueue({ type: 'audio', id, audio: bytes, providerMetadata: { vocalstack: meta } });
+                  clips++;
+                  clipSeconds += Number.isFinite(frame.durationS) ? frame.durationS : 0;
+                }
               } catch (e) {
                 enqueue({ type: 'error', error: new VocalStackClipDecodeError(frame.sentenceId, e) });
               }

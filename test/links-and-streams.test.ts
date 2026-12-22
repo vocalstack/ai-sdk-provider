@@ -1112,3 +1112,48 @@ describe('the end of a session and option checks', () => {
     expect(seen[0]?.get('x-vocalstack-client')).toBe('mine/1');
   });
 });
+
+describe('download bodies and output options', () => {
+  const offRefused = {
+    create: (options: Record<string, unknown>) =>
+      (options.input as { kind: string }).kind === 'url'
+        ? { status: 403, body: { code: 'forbidden', status: 403, message: 'off', data: { retryable: false, details: { link: 'off' } } } }
+        : undefined,
+    onEof: (ws: import('ws').WebSocket) => done(ws, 1),
+  };
+
+  it('says too_large or network when the body fails after the headers', async () => {
+    server.script = offRefused;
+    const broken = (async (input: unknown, init?: RequestInit) => {
+      if (String(input).startsWith('https://media.example.com/big')) return new Response(new Uint8Array(5000), { status: 200 });
+      if (String(input).startsWith('https://media.example.com/cut')) {
+        const body = new ReadableStream({ pull: (c) => c.error(new Error('socket hang up at 10.1.2.3')) });
+        return new Response(body, { status: 200 });
+      }
+      return globalThis.fetch(input as string, init);
+    }) as typeof globalThis.fetch;
+    const vs = createVocalStack({ apiKey: 'vs_key_test', baseURL: server.url, downloadLinksLocally: true, fetch: broken, downloadMaxBytes: 1000 });
+    const big = await vs.transcription().doGenerateFromUrl({ audio: new URL('https://media.example.com/big.mp3') }).catch((e) => e);
+    expect([big.message, big.data, big.isRetryable]).toEqual(['Could not download the audio link.', { reason: 'too_large' }, false]);
+    const cut = await vs.transcription().doGenerateFromUrl({ audio: new URL('https://media.example.com/cut.mp3') }).catch((e) => e);
+    expect([cut.message, cut.data, cut.isRetryable, cut.cause]).toEqual(['Could not download the audio link.', { reason: 'network' }, true, undefined]);
+  });
+
+  it('refuses parameters on PCM output it cannot honour, and warns when voiceCloning has no speech to use', async () => {
+    await expect(
+      provider().speechTranslation().doStream({ audio: silence(0.1), inputAudioFormat: { type: 'audio/pcm', rate: 16000 }, targetLanguage: 'es', outputAudioFormat: { type: 'audio/pcm;encoding=float32' } }),
+    ).rejects.toThrow(/encoding=float32/);
+    server.script = { onReady: (ws) => { send(ws, committed(0, 0, 1, 'Hi.')); send(ws, sentence(0, 'Hi.', { es: 'Hola.' })); }, onEof: (ws) => done(ws, 1) };
+    const { stream } = await provider().speechTranslation().doStream({
+      audio: silence(0.2),
+      inputAudioFormat: { type: 'audio/pcm', rate: 16000 },
+      targetLanguage: 'es',
+      providerOptions: { vocalstack: { voice: false, voiceCloning: true } },
+    });
+    const reader = stream.getReader();
+    const first = (await reader.read()).value as { warnings: Array<{ feature?: string }> };
+    expect(first.warnings).toEqual([expect.objectContaining({ feature: 'voiceCloning' })]);
+    while (!(await reader.read()).done);
+    expect(server.sessions.at(-1)?.options).not.toHaveProperty('voiceCloning');
+  });
+});

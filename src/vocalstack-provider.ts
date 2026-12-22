@@ -29,6 +29,7 @@ const DEFAULT_READY_DEADLINE_MS = 180_000;
 const LANGUAGES_TIMEOUT_MS = 5_000;
 const LANGUAGES_KEPT_MS = 60 * 60 * 1000;
 const LANGUAGES_RETRY_MS = 60 * 1000;
+const LANGUAGES_WAIT_MS = 1_000;
 
 function languageHeaders(given: Record<string, string> | undefined): Record<string, string> {
   const own = Object.entries(given ?? {}).filter(([k]) => k.toLowerCase() !== 'authorization');
@@ -78,7 +79,7 @@ export function createVocalStack(settings: VocalStackProviderSettings = {}): Voc
     return voiced;
   };
   const voiceLanguages = (signal?: AbortSignal): Promise<Set<string> | null> => {
-    const work = lookup();
+    const work = Promise.race([lookup(), new Promise<null>((r) => setTimeout(() => r(null), LANGUAGES_WAIT_MS).unref?.())]);
     if (signal == null) return work;
     if (signal.aborted) return Promise.reject(abortError(signal));
     return new Promise((resolve, reject) => {
