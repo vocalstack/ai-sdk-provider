@@ -21,7 +21,8 @@ export function parseMediaType(type: string | undefined, argument = 'inputAudioF
   let rate: number | undefined;
   const others: string[] = [];
   for (const param of params) {
-    const [key, value] = param.split('=').map((s) => s.trim());
+    const [key, raw] = param.split('=').map((s) => s.trim());
+    const value = raw?.replace(/^"(.*)"$/, '$1');
     const name = key?.toLowerCase();
     if (name == null || name === '') continue;
     if (name !== 'rate' && name !== 'channels') others.push(param.trim());

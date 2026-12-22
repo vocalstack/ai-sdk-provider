@@ -34,7 +34,7 @@ import {
   type SessionEnd,
   type VocalStackConfig,
 } from './session';
-import { LiveLines, Transcript, type TranslationKeys } from './transcript';
+import { QUEUED_PARTS, LiveLines, Transcript, type TranslationKeys } from './transcript';
 
 const DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024;
 const DOWNLOAD_REDIRECTS = 5;
@@ -94,7 +94,7 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
     const translate = [...keys.keys()];
     const session: SessionOptions = {
       latencyMode,
-      ...(opts.spokenLanguage != null && {
+      ...(opts.spokenLanguage != null && opts.spokenLanguage.trim() !== '' && {
         spokenLanguage: toVocalStackLanguage(opts.spokenLanguage, 'spokenLanguage', warnings),
       }),
       ...(opts.speakerLabels != null && { speakerLabels: opts.speakerLabels }),
@@ -193,14 +193,17 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
 
   async doGenerateFromUrl(options: GenerateOptions & { audio: URL }): Promise<TranscriptionModelV4Result | undefined> {
     if (options.audio.protocol !== 'https:' && options.audio.protocol !== 'http:') return undefined;
-    if (localLink(options.audio) || (await resolvesInside(options.audio))) {
+    if (localLink(options.audio)) {
       if (!this.config.downloadLinksLocally) {
         throw new InvalidArgumentError({
           argument: 'audio',
-          message: `${options.audio.hostname} points into your own network, which VocalStack cannot reach. Download the file and pass its bytes, or set downloadLinksLocally: true in createVocalStack() to have the provider download it.`,
+          message: `${options.audio.hostname} is on your own network, which VocalStack cannot reach. Download the file and pass its bytes, or set downloadLinksLocally: true in createVocalStack() to have the provider download it.`,
         });
       }
-      return this.#downloadAndTranscribe(options, 'The link is on your own network, so the provider downloaded it and sent the bytes.');
+      return this.#downloadAndTranscribe(options, 'The link is on your own network, so the provider downloaded it and sent the bytes.', true);
+    }
+    if (this.config.downloadLinksLocally && (await resolvesInside(options.audio))) {
+      return this.#downloadAndTranscribe(options, 'The link points to an address on your own network, so the provider downloaded it and sent the bytes.', true);
     }
     const started = this.config.currentDate?.() ?? new Date();
     const { warnings, session: base, keys, crop } = await this.#prepare(options);
@@ -239,7 +242,7 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
     return this.#result(transcript, end, warnings, request, started, options.timestampGranularities);
   }
 
-  async #downloadAndTranscribe(options: GenerateOptions & { audio: URL }, why: string): Promise<TranscriptionModelV4Result> {
+  async #downloadAndTranscribe(options: GenerateOptions & { audio: URL }, why: string, startsLocal = false): Promise<TranscriptionModelV4Result> {
     const url = options.audio.href;
     const f = this.config.fetch ?? globalThis.fetch;
     const failed = (_cause: unknown, statusCode?: number, retryable = statusCode == null || statusCode >= 500) =>
@@ -250,7 +253,6 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
         ...(statusCode != null && { statusCode }),
         isRetryable: retryable,
       });
-    const startsLocal = localLink(options.audio);
     const inside = async (link: URL): Promise<boolean> => {
       try {
         return await pointsInside(link);
@@ -337,7 +339,8 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
         const transcript = new Transcript(false, 0, base.spokenLanguage ?? undefined, keys);
         const converter = new InputConverter(format);
         let sessionId = 'session';
-        const lines = new LiveLines(transcript, () => sessionId, {
+        const behind = () => (controller.desiredSize ?? 1) <= 0;
+        const lines = new LiveLines(transcript, () => sessionId, behind, {
           partial: (id, text, extra) => enqueue({ type: 'transcript-partial', id, text, ...extra }),
           delta: (id, delta) => enqueue({ type: 'transcript-delta', id, delta }),
           final: (id, line, text, replaces) =>
@@ -430,7 +433,7 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
         cancelled.abort();
         cancelAudio(audio);
       },
-    });
+    }, { highWaterMark: QUEUED_PARTS });
 
     return {
       stream,

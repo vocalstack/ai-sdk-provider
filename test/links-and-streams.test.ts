@@ -618,14 +618,23 @@ describe('where a downloaded link points', () => {
     dnsAvailable = true;
   });
 
-  it('never downloads a public name that points into your own network', async () => {
+  it('downloads a name that points into your own network as a local link, without asking VocalStack', async () => {
     server.script = offRefusal;
-    for (const host of ['sneaky.example.com', 'mixed.example.com', 'nowhere.example.com']) {
-      const err = await vs().transcription().doGenerateFromUrl({ audio: new URL(`https://${host}/a.mp3`) }).catch((e) => e);
-      expect(APICallError.isInstance(err), host).toBe(true);
-      expect(err.isRetryable, host).toBe(false);
+    server.media.set('/a.mp3', { type: 'audio/mpeg', body: new Uint8Array(64).fill(1) });
+    for (const host of ['sneaky.example.com', 'mixed.example.com']) {
+      const result = await vs().transcription().doGenerateFromUrl({ audio: new URL(`https://${host}/a.mp3`) });
+      expect(result?.text, host).toBe('Fetched.');
+      expect(result?.warnings, host).toEqual([expect.objectContaining({ message: expect.stringMatching(/points to an address on your own network/) })]);
     }
-    expect(fetched.filter((u) => !u.startsWith(server.url))).toEqual([]);
+    expect(server.sessions.map((x) => (x.options.input as { kind: string }).kind)).toEqual(['file', 'file']);
+  });
+
+  it('does not download a name that does not resolve', async () => {
+    server.script = offRefusal;
+    const err = await vs().transcription().doGenerateFromUrl({ audio: new URL('https://nowhere.example.com/a.mp3') }).catch((e) => e);
+    expect(APICallError.isInstance(err)).toBe(true);
+    expect(err.isRetryable).toBe(false);
+    expect(fetched.filter((u) => u.includes('nowhere'))).toEqual([]);
   });
 
   it('does not follow a redirect to a name that points into your own network', async () => {
@@ -779,7 +788,7 @@ describe('connections that drop', () => {
   });
 });
 
-describe('round five', () => {
+describe('languages, crop, start-up and reserved addresses', () => {
   it('returns translations under the tags that were asked for', async () => {
     server.script = {
       onEof: (ws) => {
@@ -824,10 +833,41 @@ describe('round five', () => {
     expect(cancelled).toBe(true);
   });
 
-  it('never sends VocalStack a public name that points into your own network', async () => {
-    server.script = { onEof: (ws) => done(ws, 1) };
-    await expect(provider().transcription().doGenerateFromUrl({ audio: new URL('https://sneaky.example.com/a.mp3') })).rejects.toThrow(/own network/);
-    expect(server.sessions).toHaveLength(0);
+  it('sends VocalStack a public name that only your own lookup puts inside your network', async () => {
+    server.script = { onReady: (ws) => { send(ws, committed(0, 0, 1, 'Through a VPN.')); done(ws, 1); }, onEof: () => {} };
+    const result = await provider().transcription().doGenerateFromUrl({ audio: new URL('https://sneaky.example.com/a.mp3') });
+    expect(result?.text).toBe('Through a VPN.');
+    expect(server.sessions[0].options.input).toMatchObject({ kind: 'url', url: 'https://sneaky.example.com/a.mp3' });
+  });
+
+  it('leaves out a blank spoken language and reads a quoted rate', async () => {
+    server.script = { onEof: (ws) => { send(ws, committed(0, 0, 1, 'Hi.')); done(ws, 1); } };
+    await transcribe({ model: provider().transcription(), audio: new Uint8Array(10).fill(1), providerOptions: { vocalstack: { spokenLanguage: '  ' } } });
+    expect(server.sessions[0].options).not.toHaveProperty('spokenLanguage');
+    expect(parseInputAudioFormat({ type: 'audio/pcm;rate="24000"' }).rate).toBe(24000);
+  });
+
+  it('skips drafts, never finals, while the reader is behind', async () => {
+    server.script = {
+      onReady: (ws) => {
+        for (let i = 0; i < 400; i++) send(ws, { type: 'transcript.draft', segments: [{ speaker: 0, start: 0, end: 1, text: `draft ${i}` }] });
+        for (let i = 0; i < 300; i++) send(ws, committed(i, i, i + 1, `Line ${i}.`));
+      },
+      onEof: (ws) => done(ws, 300),
+    };
+    const { stream } = await provider().transcription().doStream({ audio: silence(0.2), inputAudioFormat: { type: 'audio/pcm' } });
+    await new Promise((r) => setTimeout(r, 800));
+    const reader = stream.getReader();
+    let drafts = 0;
+    let finals = 0;
+    for (;;) {
+      const { done: end, value } = await reader.read();
+      if (end) break;
+      if (value.type === 'transcript-partial') drafts++;
+      if (value.type === 'transcript-final') finals++;
+    }
+    expect(finals).toBe(300);
+    expect(drafts).toBeLessThan(400);
   });
 
   it('does not follow a redirect from https to http, and the error carries no cause', async () => {
@@ -851,7 +891,7 @@ describe('round five', () => {
   });
 
   it('knows the reserved names and ranges as your own network', () => {
-    for (const u of ['http://localhost.localdomain/a', 'http://box.test/a', 'http://a.example/a', 'http://x.invalid/a', 'http://192.88.99.1/a', 'http://[::ffff:0:a00:1]/a', 'http://[100::1]/a']) {
+    for (const u of ['http://[3fff::1]/a', 'http://[2001:10::1]/a', 'http://[2001:2::1]/a', 'http://[5f00::1]/a', 'http://localhost.localdomain/a', 'http://box.test/a', 'http://a.example/a', 'http://x.invalid/a', 'http://192.88.99.1/a', 'http://[::ffff:0:a00:1]/a', 'http://[100::1]/a']) {
       expect(localLink(new URL(u)), u).toBe(true);
     }
   });

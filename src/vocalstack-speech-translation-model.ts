@@ -19,7 +19,7 @@ import {
 } from './options';
 import { VocalStackClipDecodeError, VocalStackNothingHeardError } from './errors';
 import { audioLostError, cancelAudio, clientFor, endedEarlyError, liveFeed, liveAudioUnlocked, runSession, type VocalStackConfig } from './session';
-import { LiveLines, Transcript } from './transcript';
+import { QUEUED_PARTS, LiveLines, Transcript } from './transcript';
 import { latencyModeOf } from './vocalstack-transcription-model';
 
 export type OutputAudio = { kind: 'ogg'; askedRate?: number } | { kind: 'pcm'; rate: number; littleEndian: boolean };
@@ -165,7 +165,8 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
           return undefined;
         };
 
-        const lines = new LiveLines(transcript, () => sessionId, {
+        const behind = () => (controller.desiredSize ?? 1) <= 0;
+        const lines = new LiveLines(transcript, () => sessionId, behind, {
           partial: (id, text, extra) => enqueue({ type: 'source-transcript-partial', id, text, ...extra }),
           delta: (id, delta) => enqueue({ type: 'source-transcript-delta', id, delta }),
           final: (id, line, text, replaces) =>
@@ -362,7 +363,7 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
         cancelled.abort();
         cancelAudio(audio);
       },
-    });
+    }, { highWaterMark: QUEUED_PARTS });
 
     return {
       stream,

@@ -63,6 +63,11 @@ function privateV6(host: string): boolean {
   if (g[0] === 0x2002) return privateV4(v4Of(g[1], g[2]));
   if (g[0] === 0x2001 && g[1] === 0) return true;
   if (g[0] === 0x2001 && g[1] === 0xdb8) return true;
+  if (g[0] === 0x2001 && (g[1] & 0xfff0) === 0x0010) return true;
+  if (g[0] === 0x2001 && (g[1] & 0xfff0) === 0x0020) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0) return true;
+  if ((g[0] & 0xfff0) === 0x3ff0) return true;
+  if (g[0] === 0x5f00) return true;
   const first = g[0];
   return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xffc0) === 0xfec0 || (first & 0xff00) === 0xff00;
 }

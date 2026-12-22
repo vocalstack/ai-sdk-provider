@@ -296,6 +296,8 @@ export interface LiveLineParts {
   final(id: string, line: Line, text: string, replaces: boolean): void;
 }
 
+export const QUEUED_PARTS = 256;
+
 export class LiveLines {
   readonly retracted = new Set<string>();
   readonly #ids: LineIds;
@@ -305,6 +307,7 @@ export class LiveLines {
   constructor(
     transcript: Transcript,
     session: () => string,
+    private readonly behind: () => boolean,
     private readonly parts: LiveLineParts,
   ) {
     this.#ids = new LineIds(transcript, session);
@@ -322,7 +325,7 @@ export class LiveLines {
       return;
     }
     if (change.kind === 'draft') {
-      if (change.text === this.#lastDraft) return;
+      if (change.text === this.#lastDraft || this.behind()) return;
       this.#lastDraft = change.text;
       this.parts.partial(ids.draft(), change.text, change.start != null ? { startSecond: change.start } : {});
       return;
