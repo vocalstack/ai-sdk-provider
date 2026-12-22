@@ -106,6 +106,8 @@ export class Transcript {
             ];
           } else if (tokens.length === line.words.length) {
             line.words = line.words.map((w, i) => ({ ...w, text: tokens[i] }));
+          } else if (line.words.length > 0) {
+            line.words = spreadWords(tokens, line.words[0].start, line.words[line.words.length - 1].end);
           }
         }
         return { kind: 'none' };
@@ -357,4 +359,14 @@ export class LiveLines {
     }
     this.parts.final(id, change.line, text, replaces);
   }
+}
+
+function spreadWords(tokens: string[], start: number, end: number): Array<{ text: string; start: number; end: number }> {
+  const total = tokens.reduce((n, t) => n + t.length, 0);
+  let at = start;
+  return tokens.map((text) => {
+    const from = at;
+    at += total === 0 ? 0 : ((end - start) * text.length) / total;
+    return { text, start: from, end: at };
+  });
 }

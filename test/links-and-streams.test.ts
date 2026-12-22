@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APICallError } from '@ai-sdk/provider';
+import { APICallError, type JSONObject } from '@ai-sdk/provider';
 import { streamSpeechTranslation, streamTranscription, transcribe } from 'ai';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createVocalStack } from '../src/index';
@@ -1121,6 +1121,40 @@ describe('the order of translated text', () => {
     };
     const deltas = await run();
     expect(deltas.map((d) => d.delta).join('')).toBe('Uno. Dos.');
+  });
+
+  it('sends a held translation at once when the sentence it waits behind is dropped', async () => {
+    server.script = {
+      onReady: (ws) => {
+        send(ws, committed(0, 0, 1, 'Um.'));
+        send(ws, committed(1, 1, 2, 'Two.'));
+        send(ws, untranslated(0, 'Um.'));
+        send(ws, sentence(1, 'Two.', { es: 'Dos.' }));
+        setTimeout(() => send(ws, { type: 'transcript.sentence', sentence: { sentenceId: 0, status: 'dropped', text: 'Um.', seqs: [0], speaker: 0, start: 0, end: 1, translations: null } }), 100);
+      },
+      onEof: (ws) => void setTimeout(() => done(ws, 2), 2000),
+    };
+    const deltas = await run();
+    expect(deltas.map((d) => d.delta)).toEqual(['Dos.']);
+    expect(deltas[0].at).toBeLessThan(1500);
+  });
+
+  it('asks VocalStack to recognise the saved speakers given, and warns that voiceCloning needs them', async () => {
+    server.script = {
+      onReady: (ws) => {
+        send(ws, committed(0, 0, 1, 'Hello.'));
+        send(ws, sentence(0, 'Hello.', { es: 'Hola.' }));
+      },
+      onEof: (ws) => done(ws, 1),
+    };
+    const go = async (vocalstack: JSONObject) => {
+      const result = streamSpeechTranslation({ model: provider().speechTranslation(), audio: silence(0.2), inputAudioFormat: { type: 'audio/pcm', rate: 16000 }, targetLanguage: 'es', providerOptions: { vocalstack } });
+      for await (const _ of result.fullStream);
+      return (await result.warnings) as unknown[];
+    };
+    expect(await go({ voiceCloning: true })).toContainEqual(expect.objectContaining({ type: 'unsupported', feature: 'voiceCloning' }));
+    expect(await go({ voiceCloning: true, identifySpeakers: [{ id: 'spk_1', name: 'Ana', color: '#c0ffee' }] })).not.toContainEqual(expect.objectContaining({ feature: 'voiceCloning' }));
+    expect(server.sessions.at(-1)!.options).toMatchObject({ voiceCloning: true, identifySpeakers: [{ id: 'spk_1', name: 'Ana', color: '#c0ffee' }] });
   });
 
   it('does not hold later translations for more than five seconds behind one that never comes', async () => {

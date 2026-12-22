@@ -107,6 +107,7 @@ await transcribe({
 | --- | --- |
 | `spokenLanguage` | The language spoken. Left out, VocalStack detects it, per line |
 | `speakerLabels` | `auto` (labels when there is more than one speaker), `on` or `off` |
+| `identifySpeakers` | Saved speakers who may be speaking, as `[{ id, name, color? }]` (ids from `GET /v1/speakers`). VocalStack recognises them by voice and sends their `name` as `speakerName`. Empty or left out, nobody is recognised. Needs `speakerLabels` other than `off` |
 | `translate` | Up to 10 languages to translate every line into. Translations come back under the tags you passed (`pt-BR`, `nb`), even where VocalStack uses another code for them |
 | `crop` | Files and links only (refused on a live stream). Transcribe only from `startS` (default 0) to `endS` seconds; times in the result still count from the start of the file and `durationInSeconds` is the window's length. The whole file or link is still billed: cut the audio yourself to pay for less |
 
@@ -173,7 +174,7 @@ The provider reads the audio no further than 10 seconds ahead of real time, coun
 
 With `translate`, the translations come with the stream's end, in `providerMetadata.vocalstack.sentences` (each sentence with its `translations`, under the tags you asked for). To get translated text line by line while someone speaks, use `streamSpeechTranslation()` with `voice: false`.
 
-VocalStack can correct a line after it was sent, when later words change its meaning or it turns out another speaker said it. The stream's final lines are not changed afterwards; `result.text`, `result.segments` and `providerMetadata.vocalstack.segments` include the corrections.
+VocalStack can correct a line after it was sent, when later words change its meaning or it turns out another speaker said it. The stream's final lines are not changed afterwards; `result.text`, `result.segments` and `providerMetadata.vocalstack.segments` include the corrections. When a correction changes the number of words in a line and VocalStack sends no new timings for it, the new words share out the line's old time by their length.
 
 VocalStack can also take a final line back when it hears that part again. At that moment a `transcript-partial` with the line's `id`, empty `text` and `providerMetadata.vocalstack.retracted: true` says to remove it. The new text follows as final lines, under the same `id` (its `providerMetadata.vocalstack.replaces` is `true`) or under new ids; `providerMetadata.vocalstack.retracted` at the end lists the ids taken back and never replaced. A partial whose line ended up under another id is cleared the same way, with an empty `text`. The deltas, which only ever append, keep the text as first sent, so build your display from the final parts by id, or use `result.text`.
 
@@ -185,7 +186,7 @@ Some things are reported as `error` parts in `fullStream` without ending the str
 
 ### Speakers
 
-Each segment, final line and sentence carries `speaker`, VocalStack's raw speaker index, and, once VocalStack has numbered the speakers, `speakerNumber` and `speakerName` (when it knows the name, from a saved speaker). Show `speakerName`, else "Speaker `speakerNumber`": the numbers follow the order people first spoke and stay with a speaker, and two raw indexes that turn out to be one person share a number. `providerMetadata.vocalstack.speakerLabels` lists them at the end, and `speakers` counts them. A final line carries the number known when it was sent; the result's segments carry the final ones.
+Each segment, final line and sentence carries `speaker`, VocalStack's raw speaker index, and, once VocalStack has numbered the speakers, `speakerNumber` and `speakerName` (when a speaker is recognised as one of the saved speakers in `identifySpeakers`). Show `speakerName`, else "Speaker `speakerNumber`": the numbers follow the order people first spoke and stay with a speaker, and two raw indexes that turn out to be one person share a number. `providerMetadata.vocalstack.speakerLabels` lists them at the end, and `speakers` counts them. A final line carries the number known when it was sent; the result's segments carry the final ones.
 
 ## Live speech translation
 
@@ -209,15 +210,16 @@ for await (const part of result.fullStream) {
 }
 ```
 
-Translated speech is the speaker's own words in the target language, read in a stock voice chosen to suit them (it settles once VocalStack has heard enough of a speaker, so a speaker's first lines may use another voice), or in their own cloned voice with `voiceCloning: true` (only when the speaker has consented to cloning in VocalStack). `outputAudioFormat` is `audio/ogg` or `audio/opus` (Ogg Opus, the default), `audio/pcm` (16-bit little-endian PCM, 8 to 48 kHz, 24 kHz unless you set `rate`) or `audio/L16` (the same, big-endian). With Ogg, each `audio` part is one complete Ogg Opus file holding one clip, and a `rate` is not used (a warning says so). With PCM out, a clip that cannot be decoded is skipped with a `VocalStackClipDecodeError` `error` part and the stream goes on; a clip that VocalStack sends as a link and that cannot be fetched is skipped the same way, with a `VocalStackClipFetchError`. Clips arrive in the order VocalStack sends them. Translated text comes in sentence order: a sentence translated early waits for the ones before it, for at most five seconds each, and a translation that comes later than that is sent when it comes. The languages with voices are those with `voice: true` in https://api.vocalstack.com/v1/languages; for the others you get the translated text and a warning.
+Translated speech is the speaker's own words in the target language, read in a stock voice chosen to suit them (it settles once VocalStack has heard enough of a speaker, so a speaker's first lines may use another voice), or in their own cloned voice with `voiceCloning: true` (only for saved speakers listed in `identifySpeakers` who have consented to cloning in VocalStack). `outputAudioFormat` is `audio/ogg` or `audio/opus` (Ogg Opus, the default), `audio/pcm` (16-bit little-endian PCM, 8 to 48 kHz, 24 kHz unless you set `rate`) or `audio/L16` (the same, big-endian). With Ogg, each `audio` part is one complete Ogg Opus file holding one clip, and a `rate` is not used (a warning says so). With PCM out, a clip that cannot be decoded is skipped with a `VocalStackClipDecodeError` `error` part and the stream goes on; a clip that VocalStack sends as a link and that cannot be fetched is skipped the same way, with a `VocalStackClipFetchError`. Clips arrive in the order VocalStack sends them. Translated text comes in sentence order: a sentence translated early waits for the ones before it, for at most five seconds each, and a translation that comes later than that is sent when it comes. The languages with voices are those with `voice: true` in https://api.vocalstack.com/v1/languages; for the others you get the translated text and a warning.
 
 Translated speech starts once VocalStack has a machine ready to read it for the session, which can take a minute or more, so a short session may end before any audio arrives. The translated text comes either way, and `providerMetadata.vocalstack.voiceStatus` says why there was no audio. Like the source lines, `output-text-final` parts are not changed afterwards; `providerMetadata.vocalstack.sentences` (each with its `speaker`, times, `sourceText` and translated `text`) carries the corrected speakers.
 
 | Option | Meaning |
 | --- | --- |
 | `voice` | `false` for text only |
-| `voiceCloning` | Read each speaker in their own cloned voice, where they consented. A clip in a cloned voice has `providerMetadata.vocalstack.cloned: true`: tell your listeners that it is synthetic speech in that speaker's voice |
+| `voiceCloning` | Read each speaker recognised as one of the saved speakers in `identifySpeakers` in their own cloned voice, where they consented; everyone else, and everyone when `identifySpeakers` is empty (a warning says so), is read in a stock voice. A clip in a cloned voice has `providerMetadata.vocalstack.cloned: true`: tell your listeners that it is synthetic speech in that speaker's voice |
 | `speakerLabels` | `auto`, `on` or `off` |
+| `identifySpeakers` | Saved speakers who may be speaking, as `[{ id, name, color? }]` (ids from `GET /v1/speakers`). VocalStack recognises them by voice and sends their `name` as `speakerName`. Empty or left out, nobody is recognised. Needs `speakerLabels` other than `off` |
 
 ## Errors
 

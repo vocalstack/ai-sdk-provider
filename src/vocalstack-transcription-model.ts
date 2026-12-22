@@ -17,6 +17,8 @@ import { LinkLookupUnavailable, localLink, pointsInside, resolvesInside } from '
 import { fromVocalStackLanguage, toVocalStackLanguage } from './languages';
 import {
   MODEL_IDS,
+  identifyWarnings,
+  knownSpeakers,
   transcriptionOptionsSchema,
   type VocalStackModelId,
   type VocalStackTranscriptionOptions,
@@ -101,8 +103,10 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
         spokenLanguage: toVocalStackLanguage(opts.spokenLanguage, 'spokenLanguage', warnings),
       }),
       ...(opts.speakerLabels != null && { speakerLabels: opts.speakerLabels }),
+      ...(knownSpeakers(opts.identifySpeakers) != null && { identifySpeakers: knownSpeakers(opts.identifySpeakers) }),
       ...(translate.length > 0 && { translate }),
     };
+    warnings.push(...identifyWarnings(opts));
     const crop = opts.crop == null ? undefined : { startS: opts.crop.startS ?? 0, ...(opts.crop.endS != null && { endS: opts.crop.endS }) };
     if (crop?.endS != null && crop.endS <= crop.startS) {
       throw new InvalidArgumentError({

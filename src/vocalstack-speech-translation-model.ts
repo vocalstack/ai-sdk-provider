@@ -13,6 +13,8 @@ import { InputConverter, defaultedRateWarning, parseInputAudioFormat, parseMedia
 import { fromVocalStackLanguage, separatorFor, toVocalStackLanguage } from './languages';
 import { OggOpusToPcm } from './ogg-opus';
 import {
+  identifyWarnings,
+  knownSpeakers,
   speechTranslationOptionsSchema,
   type VocalStackModelId,
   type VocalStackSpeechTranslationOptions,
@@ -122,7 +124,14 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
     }
     if (!speak && opts.voiceCloning === true) {
       warnings.push({ type: 'unsupported', feature: 'voiceCloning', details: 'No translated speech is made in this stream, so voiceCloning is not used.' });
+    } else if (opts.voiceCloning === true && knownSpeakers(opts.identifySpeakers) == null) {
+      warnings.push({
+        type: 'unsupported',
+        feature: 'voiceCloning',
+        details: 'Only speakers recognised as saved speakers are read in a cloned voice, and identifySpeakers lists none, so everyone is read in a stock voice.',
+      });
     }
+    warnings.push(...identifyWarnings(opts));
     if (!speak && options.outputAudioFormat != null) {
       warnings.push({
         type: 'unsupported',
@@ -140,6 +149,7 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
       sentences: { enabled: true },
       ...(source != null && { spokenLanguage: source }),
       ...(opts.speakerLabels != null && { speakerLabels: opts.speakerLabels }),
+      ...(knownSpeakers(opts.identifySpeakers) != null && { identifySpeakers: knownSpeakers(opts.identifySpeakers) }),
       ...(speak && { voice: [target] }),
       ...(speak && opts.voiceCloning != null && { voiceCloning: opts.voiceCloning }),
     };
@@ -261,8 +271,6 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
           const change = transcript.apply(frame);
           lines.handle(change);
           if (change.kind === 'sentence') {
-            const s = change.sentence;
-            if (s.status !== 'closed' || s.provisional === true) return;
             release();
             return;
           }

@@ -91,6 +91,32 @@ describe('provider', () => {
 });
 
 describe('transcribe (file)', () => {
+  it('keeps word timings in step with a correction that changes the number of words', async () => {
+    server.script = {
+      onEof: (ws) => {
+        send(ws, committed(0, 0, 3, 'I scream today'));
+        send(ws, { type: 'transcript.amended', seq: 0, text: 'Ice cream is served today', speaker: 0, fixes: [] });
+        done(ws, 3);
+      },
+    };
+    const result = await transcribe({ model: provider().transcription(), audio: new Uint8Array(64).fill(1) });
+    const words = result.words ?? [];
+    expect(words.map((w) => w.text)).toEqual(['Ice', 'cream', 'is', 'served', 'today']);
+    expect(words[0].startSecond).toBe(0);
+    expect(words[4].endSecond).toBeCloseTo(3);
+    for (let i = 1; i < words.length; i++) expect(words[i].startSecond).toBeCloseTo(words[i - 1].endSecond);
+  });
+
+  it('sends the saved speakers to recognise, and warns when speaker labels are off', async () => {
+    server.script = { onEof: (ws) => { send(ws, committed(0, 0, 1, 'Hi.')); done(ws, 1); } };
+    const result = await transcribe({
+      model: provider().transcription(),
+      audio: new Uint8Array(64).fill(1),
+      providerOptions: { vocalstack: { speakerLabels: 'off', identifySpeakers: [{ id: 'spk_1', name: 'Ana', color: null }] } },
+    });
+    expect(server.sessions.at(-1)!.options.identifySpeakers).toEqual([{ id: 'spk_1', name: 'Ana' }]);
+    expect(result.warnings).toEqual([expect.objectContaining({ type: 'unsupported', feature: 'identifySpeakers' })]);
+  });
   it('sends the file, reads back the transcript with corrections applied, and maps options', async () => {
     server.script = {
       onEof: (ws) => {
