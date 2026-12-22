@@ -226,17 +226,19 @@ export class Transcript {
   }
 
   metadataSegments(): JSONObject[] {
-    return this.ordered().map((l) => ({
-      seq: l.seq,
-      start: l.start,
-      end: l.end,
-      text: l.text,
-      speaker: l.speaker,
-      ...this.speakerFields(l.speaker),
-      ...(l.language != null && { language: l.language }),
-      ...(l.confidence != null && { confidence: l.confidence }),
-      ...(l.translations != null && { translations: l.translations }),
-    }));
+    return this.ordered()
+      .filter((l) => l.text.trim() !== '')
+      .map((l) => ({
+        seq: l.seq,
+        start: l.start,
+        end: l.end,
+        text: l.text.trim(),
+        speaker: l.speaker,
+        ...this.speakerFields(l.speaker),
+        ...(l.language != null && { language: l.language }),
+        ...(l.confidence != null && { confidence: l.confidence }),
+        ...(l.translations != null && { translations: l.translations }),
+      }));
   }
 
   metadataSentences(): JSONObject[] {
@@ -255,7 +257,7 @@ export class Transcript {
   speakerCount(): number {
     const speakers = new Set<string>();
     for (const line of this.lines.values()) {
-      if (line.speaker < 0) continue;
+      if (line.speaker < 0 || line.text.trim() === '') continue;
       const label = this.speakerLabel(line.speaker);
       speakers.add(label != null ? `n${label.number}` : `s${line.speaker}`);
     }
@@ -265,6 +267,7 @@ export class Transcript {
   speakerList(): JSONObject[] {
     const out = new Map<number, JSONObject>();
     for (const line of this.lines.values()) {
+      if (line.text.trim() === '') continue;
       const label = this.speakerLabel(line.speaker);
       if (label != null && !out.has(label.number)) out.set(label.number, { number: label.number, ...(label.name != null && { name: label.name }) });
     }

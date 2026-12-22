@@ -260,6 +260,7 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
             heldSince.set(s.sentenceId, since);
             if (now - since >= TRANSLATION_WAIT_MS) continue;
             releaseTimer = setTimeout(release, since + TRANSLATION_WAIT_MS - now);
+            releaseTimer.unref?.();
             return;
           }
         };
@@ -422,8 +423,10 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
             done = true;
             controller.close();
           } catch (e) {
+            if (releaseTimer != null) clearTimeout(releaseTimer);
             if (done) return;
             done = true;
+            cancelled.abort();
             void audio.cancel().catch(() => {});
             controller.error(e);
           } finally {

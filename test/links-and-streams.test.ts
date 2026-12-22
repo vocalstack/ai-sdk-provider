@@ -1157,6 +1157,34 @@ describe('the order of translated text', () => {
     expect(server.sessions.at(-1)!.options).toMatchObject({ voiceCloning: true, identifySpeakers: [{ id: 'spk_1', name: 'Ana', color: '#c0ffee' }] });
   });
 
+  it('leaves no timer running when the stream fails while a translation is held', async () => {
+    server.script = {
+      onReady: (ws) => {
+        send(ws, committed(0, 0, 1, 'One.'));
+        send(ws, committed(1, 1, 2, 'Two.'));
+        send(ws, untranslated(0, 'One.'));
+        send(ws, sentence(1, 'Two.', { es: 'Dos.' }));
+        setTimeout(() => send(ws, { type: 'error', code: 'invalid_audio', message: 'not audio', retryable: false }), 100);
+      },
+      onEof: () => {},
+    };
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    const result = streamSpeechTranslation({ model: provider().speechTranslation(), audio: silence(0.3), inputAudioFormat: { type: 'audio/pcm', rate: 16000 }, targetLanguage: 'es', providerOptions: { vocalstack: { voice: false } } });
+    const errors: unknown[] = [];
+    try {
+      for await (const part of result.fullStream) if (part.type === 'error') errors.push(part.error);
+    } catch (e) {
+      errors.push(e);
+    }
+    const held = set.mock.results.filter((r, i) => set.mock.calls[i][1] != null && Number(set.mock.calls[i][1]) > 4000 && Number(set.mock.calls[i][1]) <= 5000).map((r) => r.value);
+    set.mockRestore();
+    expect(errors.length).toBeGreaterThan(0);
+    expect(held.length).toBeGreaterThan(0);
+    expect(clear.mock.calls.map((c) => c[0])).toContain(held.at(-1));
+    clear.mockRestore();
+  });
+
   it('does not hold later translations for more than five seconds behind one that never comes', async () => {
     server.script = {
       onReady: (ws) => {

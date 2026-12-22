@@ -164,13 +164,13 @@ Input formats:
 | `audio/pcmu`, `audio/basic` | G.711 μ-law, as phone systems send it (default 8 kHz) |
 | `audio/pcma` | G.711 A-law (default 8 kHz) |
 
-The rate may also be given in the type, as in `audio/pcm;rate=24000`; `inputAudioFormat.rate` wins when both are set. PCM with no rate is read as 16 kHz, with a warning in `stream-start`: set the rate your audio really has. Audio must be mono: a type with `channels` other than 1 is refused, and so is any other parameter (`encoding=float32`, say), since only the type says how the samples are written. The provider converts the audio to 16 kHz on your side; this costs more CPU the higher the rate (a few hundredths of a second per second of 192 kHz audio on a laptop), so prefer 16 to 48 kHz.
+The rate may also be given in the type, as in `audio/pcm;rate=24000`; `inputAudioFormat.rate` wins when both are set. PCM with no rate is read as 16 kHz, with a warning in the result's `warnings`: set the rate your audio really has. Audio must be mono: a type with `channels` other than 1 is refused, and so is any other parameter (`encoding=float32`, say), since only the type says how the samples are written. The provider converts the audio to 16 kHz on your side; this costs more CPU the higher the rate (a few hundredths of a second per second of 192 kHz audio on a laptop), so prefer 16 to 48 kHz.
 
 Live audio goes up as 16 kHz 32-bit float PCM, about 512 kbit/s per stream, whatever the input format.
 
 The provider reads the audio no further than 10 seconds ahead of real time, counted from when you start the stream, in half-second pieces: audio that piled up while the session was starting goes out at once, and a recorded file passed as a live stream is sent at about the speed it plays without blocking your app.
 
-`stream-start` comes at once, before VocalStack has a machine ready, which can take up to `readyDeadlineMs`. With `includeRawChunks: true`, `raw` parts carry the start-up progress (`session.loading` with its `stage`, `session.queued` with your place in line) before the first transcript frames. If no machine is ready in time, the call fails and the AI SDK does not retry it.
+The stream starts at once, before VocalStack has a machine ready, which can take up to `readyDeadlineMs`, so the first transcript parts can take that long. With `includeRawChunks: true`, `raw` parts carry the start-up progress (`session.loading` with its `stage`, `session.queued` with your place in line) before the first transcript frames. If no machine is ready in time, the call fails and the AI SDK does not retry it.
 
 With `translate`, the translations come with the stream's end, in `providerMetadata.vocalstack.sentences` (each sentence with its `translations`, under the tags you asked for). To get translated text line by line while someone speaks, use `streamSpeechTranslation()` with `voice: false`.
 

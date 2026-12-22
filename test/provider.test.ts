@@ -107,6 +107,22 @@ describe('transcribe (file)', () => {
     for (let i = 1; i < words.length; i++) expect(words[i].startSecond).toBeCloseTo(words[i - 1].endSecond);
   });
 
+  it('keeps the metadata segments in step with the segments when a line is blank', async () => {
+    server.script = {
+      onEof: (ws) => {
+        send(ws, committed(0, 0, 1, 'One.'));
+        send(ws, committed(1, 1, 2, ' ', { speaker: 1 }));
+        send(ws, committed(2, 2, 3, 'Three. '));
+        done(ws, 3);
+      },
+    };
+    const result = await transcribe({ model: provider().transcription(), audio: new Uint8Array(64).fill(1) });
+    const meta = result.providerMetadata?.vocalstack as { segments: Array<{ text: string }>; speakers: number };
+    expect(result.segments.map((s) => s.text)).toEqual(['One.', 'Three.']);
+    expect(meta.segments.map((s) => s.text)).toEqual(['One.', 'Three.']);
+    expect(meta.speakers).toBe(1);
+  });
+
   it('sends the saved speakers to recognise, and warns when speaker labels are off', async () => {
     server.script = { onEof: (ws) => { send(ws, committed(0, 0, 1, 'Hi.')); done(ws, 1); } };
     const result = await transcribe({
