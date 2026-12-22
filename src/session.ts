@@ -1,7 +1,7 @@
 import { combineHeaders, resolve, withUserAgentSuffix, type FetchFunction } from '@ai-sdk/provider-utils';
 import { InvalidArgumentError } from '@ai-sdk/provider';
 import { convertBase64ToUint8Array } from '@ai-sdk/provider-utils';
-import { VocalStack, VocalStackError, type AudioLost, type RealtimeSession, type ServerFrame, type SessionOptions } from '@vocalstack/js-sdk';
+import { VocalStack, VocalStackError, type AudioLost, type ConnectOptions, type RealtimeSession, type ServerFrame, type SessionOptions } from '@vocalstack/js-sdk';
 import type { InputConverter } from './audio';
 import { VocalStackAudioLostError, VocalStackEndedEarlyError, abortError, toProviderError } from './errors';
 import { VERSION } from './version';
@@ -85,7 +85,7 @@ export async function runSession(args: RunSessionArgs): Promise<SessionEnd> {
     if (delivering) args.onFrame(frame);
     else early.push(frame);
   };
-  const connectOptions = {
+  const connectOptions: ConnectOptions = {
     onFrame,
     readyDeadlineMs: args.readyDeadlineMs,
     ...(abortSignal != null && { signal: abortSignal }),
@@ -260,7 +260,7 @@ export function endedEarlyError(doneReason: string | null): Error | undefined {
 export function readyTimedOut(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const details = (error as { details?: { reason?: unknown } }).details;
-  return details?.reason === 'ready_timeout' || /within \d+ ?ms/.test(error.message);
+  return details?.reason === 'ready_timeout';
 }
 
 export function liveAudioUnlocked(audio: ReadableStream<unknown>): void {

@@ -179,7 +179,7 @@ VocalStack can also take a final line back when it hears that part again. At tha
 
 If your code reads the stream more slowly than parts arrive, partial lines are skipped while more than 256 parts wait to be read; final lines, errors and audio are always kept.
 
-Cancelling the stream, or aborting with `abortSignal`, ends the session and cancels the input audio. The call returns at once, also while the session is still starting; with `@vocalstack/js-sdk` 3.9.4 or later the connection closes at once too, and with earlier versions it closes as soon as VocalStack has a machine ready, before any audio is sent.
+Cancelling the stream, or aborting with `abortSignal`, ends the session and cancels the input audio. The call returns at once and the connection closes at once, also while the session is still starting.
 
 Some things are reported as `error` parts in `fullStream` without ending the stream: audio lost while the connection was restored (`VocalStackAudioLostError`), and a session that VocalStack ended before the end of the audio (`VocalStackEndedEarlyError`). When no speech was heard at all, the AI SDK ends with `NoTranscriptGeneratedError` (or `NoTranslationGeneratedError`); its `cause` is a `VocalStackNothingHeardError` whose `info` carries the session id, why the session ended and, for translation, `voiceStatus`. All of these error classes are exported.
 

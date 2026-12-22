@@ -56,7 +56,7 @@
   "dependencies": {
     "@ai-sdk/provider": "~4.0.43",
     "@ai-sdk/provider-utils": "~5.0.96",
-    "@vocalstack/js-sdk": "~3.9.1",
+    "@vocalstack/js-sdk": "~3.9.4",
     "opus-decoder": "^0.7.12"
   },
   "peerDependencies": {

@@ -225,6 +225,21 @@ describe('aborting and cancelling while the session is starting', () => {
     expect(Date.now() - t0).toBeLessThan(1000);
   });
 
+  it('closes the connection at once when aborted before the session is ready', async () => {
+    server.script = { readyDelayMs: 3000, onEof: () => {} };
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 200);
+    const err = await transcribe({
+      model: provider().transcription(),
+      audio: new Uint8Array(10).fill(1),
+      abortSignal: controller.signal,
+      maxRetries: 0,
+    }).catch((e) => e);
+    expect(err?.name).toBe('AbortError');
+    const session = server.sessions.at(-1)!;
+    await vi.waitFor(() => expect(session.closedByClient).toBe(true), { timeout: 1000 });
+  });
+
   it('cancels the input audio when the stream is cancelled before it is read', async () => {
     server.script = { readyDelayMs: 3000, onEof: () => {} };
     let audioCancelled = false;
