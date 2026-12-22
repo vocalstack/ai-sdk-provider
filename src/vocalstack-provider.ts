@@ -93,7 +93,7 @@ export function createVocalStack(settings: VocalStackProviderSettings = {}): Voc
       throw new NoSuchModelError({
         modelId,
         modelType,
-        message: `Unknown VocalStack model '${modelId}'. Use 'auto' (default), 'fast' or 'accuracy'.`,
+        message: `Unknown VocalStack ${modelType === 'speechModel' ? 'speech translation' : 'transcription'} model '${modelId}'. Use 'auto' (default), 'fast' or 'accuracy'.${modelType === 'speechModel' ? " (The AI SDK has no model type for speech translation, so this error's modelType says 'speechModel'.)" : ''}`,
       });
     }
   };

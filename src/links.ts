@@ -1,4 +1,4 @@
-const LOCAL_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home', '.home.arpa', '.intranet', '.corp'];
+const LOCAL_SUFFIXES = ['.localhost', '.localdomain', '.local', '.internal', '.lan', '.home', '.home.arpa', '.intranet', '.corp', '.test', '.example', '.invalid'];
 
 function ipv4(host: string): number[] | undefined {
   const parts = host.split('.');
@@ -21,6 +21,7 @@ function privateV4([a, b, c]: number[]): boolean {
     (a === 198 && b === 51 && c === 100) ||
     (a === 203 && b === 0 && c === 113) ||
     (a === 198 && (b === 18 || b === 19)) ||
+    (a === 192 && b === 88 && c === 99) ||
     a >= 224
   );
 }
@@ -54,6 +55,8 @@ function privateV6(host: string): boolean {
   if (zeros(8)) return true;
   if (zeros(7) && g[7] === 1) return true;
   if (zeros(5) && g[5] === 0xffff) return privateV4(v4Of(g[6], g[7]));
+  if (zeros(4) && g[4] === 0xffff && g[5] === 0) return true;
+  if (g[0] === 0x100 && g.slice(1, 4).every((x) => x === 0)) return true;
   if (zeros(6)) return privateV4(v4Of(g[6], g[7]));
   if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return privateV4(v4Of(g[6], g[7]));
   if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return true;
@@ -99,4 +102,12 @@ export async function pointsInside(url: URL): Promise<boolean> {
   if (lookup == null) throw new LinkLookupUnavailable();
   const addresses = await lookup(host, { all: true, verbatim: true });
   return addresses.length === 0 || addresses.some((a) => privateAddress(a.address));
+}
+
+export async function resolvesInside(url: URL): Promise<boolean> {
+  try {
+    return await pointsInside(url);
+  } catch {
+    return false;
+  }
 }

@@ -1,6 +1,6 @@
 import type { JSONObject } from '@ai-sdk/provider';
 import type { CommittedSegment, SentenceSegment, ServerFrame } from '@vocalstack/js-sdk';
-import { fromVocalStackLanguage, joinText } from './languages';
+import { fromVocalStackLanguage, joinText, separatorFor } from './languages';
 
 export interface Line {
   seq: number;
@@ -14,7 +14,18 @@ export interface Line {
   translations?: Record<string, string>;
 }
 
-function lineOf(s: CommittedSegment, offset: number): Line {
+export type TranslationKeys = Map<string, string[]>;
+
+export function rekey(translations: Record<string, string>, keys: TranslationKeys | undefined): Record<string, string> {
+  if (keys == null) return { ...translations };
+  const out: Record<string, string> = {};
+  for (const [code, text] of Object.entries(translations)) {
+    for (const tag of keys.get(code) ?? [fromVocalStackLanguage(code)]) out[tag] = text;
+  }
+  return out;
+}
+
+function lineOf(s: CommittedSegment, offset: number, keys: TranslationKeys | undefined): Line {
   return {
     seq: s.seq,
     start: s.start + offset,
@@ -26,7 +37,7 @@ function lineOf(s: CommittedSegment, offset: number): Line {
     words: (s.words ?? [])
       .filter((w) => Number.isFinite(w.start) && Number.isFinite(w.end))
       .map((w) => ({ text: w.text, start: w.start + offset, end: w.end + offset })),
-    ...(s.translations != null && { translations: { ...s.translations } }),
+    ...(s.translations != null && { translations: rekey(s.translations, keys) }),
   };
 }
 
@@ -56,12 +67,13 @@ export class Transcript {
     readonly runsWhole: boolean,
     readonly offset = 0,
     readonly languageHint?: string,
+    readonly translationKeys?: TranslationKeys,
   ) {}
 
   apply(frame: ServerFrame): TranscriptChange {
     switch (frame.type) {
       case 'transcript.committed': {
-        const line = lineOf(frame.segment, this.offset);
+        const line = lineOf(frame.segment, this.offset, this.translationKeys);
         let restarted = false;
         if (this.runsWhole && line.seq === 0 && this.lines.has(0) && !this.#retracted.has(0)) {
           this.lines.clear();
@@ -105,7 +117,7 @@ export class Transcript {
       }
       case 'transcript.translated': {
         const line = this.lines.get(frame.seq);
-        if (line) line.translations = { ...(line.translations ?? {}), ...frame.translations };
+        if (line) line.translations = { ...(line.translations ?? {}), ...rekey(frame.translations, this.translationKeys) };
         return { kind: 'none' };
       }
       case 'transcript.retracted': {
@@ -138,6 +150,7 @@ export class Transcript {
           this.sentences.set(frame.sentence.sentenceId, {
             ...frame.sentence,
             ...(frame.sentence.language != null && { language: fromVocalStackLanguage(frame.sentence.language) }),
+            ...(frame.sentence.translations != null && this.translationKeys != null && { translations: rekey(frame.sentence.translations, this.translationKeys) }),
             start: frame.sentence.start + this.offset,
             end: frame.sentence.end + this.offset,
           });
@@ -274,5 +287,60 @@ export class LineIds {
     const shown = this.#shown;
     this.#shown = undefined;
     return shown != null && shown !== this.id(seq) ? { stale: shown } : {};
+  }
+}
+
+export interface LiveLineParts {
+  partial(id: string, text: string, extra: { startSecond?: number; providerMetadata?: { vocalstack: JSONObject } }): void;
+  delta(id: string, delta: string): void;
+  final(id: string, line: Line, text: string, replaces: boolean): void;
+}
+
+export class LiveLines {
+  readonly retracted = new Set<string>();
+  readonly #ids: LineIds;
+  #lastDraft = '';
+  #deltas = 0;
+
+  constructor(
+    transcript: Transcript,
+    session: () => string,
+    private readonly parts: LiveLineParts,
+  ) {
+    this.#ids = new LineIds(transcript, session);
+  }
+
+  handle(change: TranscriptChange): void {
+    const ids = this.#ids;
+    if (change.kind === 'retracted') {
+      ids.retracted(change.seqs);
+      this.#lastDraft = '';
+      for (const seq of change.seqs) {
+        this.retracted.add(ids.id(seq));
+        this.parts.partial(ids.id(seq), '', { providerMetadata: { vocalstack: { retracted: true } } });
+      }
+      return;
+    }
+    if (change.kind === 'draft') {
+      if (change.text === this.#lastDraft) return;
+      this.#lastDraft = change.text;
+      this.parts.partial(ids.draft(), change.text, change.start != null ? { startSecond: change.start } : {});
+      return;
+    }
+    if (change.kind !== 'committed' || change.again) return;
+    const { stale } = ids.committed(change.line.seq);
+    if (stale != null) {
+      this.#lastDraft = '';
+      this.parts.partial(stale, '', {});
+    }
+    const text = change.line.text.trim();
+    if (text === '') return;
+    const id = ids.id(change.line.seq);
+    const replaces = this.retracted.delete(id);
+    if (!replaces) {
+      this.parts.delta(id, this.#deltas === 0 ? text : `${separatorFor(change.line.language)}${text}`);
+      this.#deltas++;
+    }
+    this.parts.final(id, change.line, text, replaces);
   }
 }

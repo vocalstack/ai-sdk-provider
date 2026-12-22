@@ -19,7 +19,7 @@ import {
 } from './options';
 import { VocalStackClipDecodeError, VocalStackNothingHeardError } from './errors';
 import { audioLostError, cancelAudio, clientFor, endedEarlyError, liveFeed, liveAudioUnlocked, runSession, type VocalStackConfig } from './session';
-import { LineIds, Transcript } from './transcript';
+import { LiveLines, Transcript } from './transcript';
 import { latencyModeOf } from './vocalstack-transcription-model';
 
 export type OutputAudio = { kind: 'ogg'; askedRate?: number } | { kind: 'pcm'; rate: number; littleEndian: boolean };
@@ -63,6 +63,15 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
   }
 
   async doStream(options: SpeechTranslationModelV4StreamOptions): Promise<SpeechTranslationModelV4StreamResult> {
+    try {
+      return await this.#openStream(options);
+    } catch (e) {
+      if (options.audio instanceof ReadableStream) cancelAudio(options.audio);
+      throw e;
+    }
+  }
+
+  async #openStream(options: SpeechTranslationModelV4StreamOptions): Promise<SpeechTranslationModelV4StreamResult> {
     const started = this.config.currentDate?.() ?? new Date();
     if (options.targetLanguage == null || options.targetLanguage.trim() === '') {
       throw new InvalidArgumentError({ argument: 'targetLanguage', message: 'targetLanguage is required.' });
@@ -144,10 +153,6 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
         const spoken = new Set<number>();
         const voiceStatus: JSONObject[] = [];
         let sessionId = 'session';
-        const retracted = new Set<string>();
-        const ids = new LineIds(transcript, () => sessionId);
-        let lastDraft = '';
-        let sourceDeltas = 0;
         let outputDeltas = 0;
         let clips = 0;
         let clipSeconds = 0;
@@ -160,67 +165,35 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
           return undefined;
         };
 
+        const lines = new LiveLines(transcript, () => sessionId, {
+          partial: (id, text, extra) => enqueue({ type: 'source-transcript-partial', id, text, ...extra }),
+          delta: (id, delta) => enqueue({ type: 'source-transcript-delta', id, delta }),
+          final: (id, line, text, replaces) =>
+            enqueue({
+              type: 'source-transcript-final',
+              id,
+              text,
+              startSecond: line.start,
+              endSecond: line.end,
+              providerMetadata: {
+                vocalstack: {
+                  seq: line.seq,
+                  speaker: line.speaker,
+                  ...transcript.speakerFields(line.speaker),
+                  ...(line.language != null && { language: line.language }),
+                  ...(replaces && { replaces: true }),
+                },
+              },
+            }),
+        });
+        const retracted = lines.retracted;
+
         enqueue({ type: 'stream-start', warnings });
         const onFrame = (frame: ServerFrame) => {
           if (done) return;
           if (includeRaw) enqueue({ type: 'raw', rawValue: frame });
           const change = transcript.apply(frame);
-          if (change.kind === 'retracted') {
-            ids.retracted(change.seqs);
-            lastDraft = '';
-            for (const seq of change.seqs) {
-              retracted.add(ids.id(seq));
-              enqueue({ type: 'source-transcript-partial', id: ids.id(seq), text: '', providerMetadata: { vocalstack: { retracted: true } } });
-            }
-            return;
-          }
-          if (change.kind === 'draft') {
-            if (change.text === lastDraft) return;
-            lastDraft = change.text;
-            enqueue({
-              type: 'source-transcript-partial',
-              id: ids.draft(),
-              text: change.text,
-              ...(change.start != null && { startSecond: change.start }),
-            });
-            return;
-          }
-          if (change.kind === 'committed' && !change.again) {
-            const text = change.line.text.trim();
-            if (text === '') return;
-            const id = ids.id(change.line.seq);
-            const { stale } = ids.committed(change.line.seq);
-            if (stale != null) {
-              lastDraft = '';
-              enqueue({ type: 'source-transcript-partial', id: stale, text: '' });
-            }
-            const again = retracted.delete(id);
-            if (!again) {
-              enqueue({
-                type: 'source-transcript-delta',
-                id,
-                delta: sourceDeltas === 0 ? text : `${separatorFor(change.line.language)}${text}`,
-              });
-              sourceDeltas++;
-            }
-            enqueue({
-              type: 'source-transcript-final',
-              id,
-              text,
-              startSecond: change.line.start,
-              endSecond: change.line.end,
-              providerMetadata: {
-                vocalstack: {
-                  seq: change.line.seq,
-                  speaker: change.line.speaker,
-                  ...transcript.speakerFields(change.line.speaker),
-                  ...(change.line.language != null && { language: change.line.language }),
-                  ...(again && { replaces: true }),
-                },
-              },
-            });
-            return;
-          }
+          lines.handle(change);
           if (change.kind === 'sentence') {
             const s = change.sentence;
             if (s.status !== 'closed' || s.provisional === true || spoken.has(s.sentenceId)) return;

@@ -13,8 +13,8 @@ import {
 import { convertBase64ToUint8Array, parseProviderOptions, readResponseWithSizeLimit } from '@ai-sdk/provider-utils';
 import { VocalStackError, type ServerFrame, type SessionOptions } from '@vocalstack/js-sdk';
 import { InputConverter, parseInputAudioFormat, liveAudio } from './audio';
-import { LinkLookupUnavailable, localLink, pointsInside } from './links';
-import { fromVocalStackLanguage, separatorFor, toVocalStackLanguage } from './languages';
+import { LinkLookupUnavailable, localLink, pointsInside, resolvesInside } from './links';
+import { fromVocalStackLanguage, toVocalStackLanguage } from './languages';
 import {
   MODEL_IDS,
   transcriptionOptionsSchema,
@@ -34,7 +34,7 @@ import {
   type SessionEnd,
   type VocalStackConfig,
 } from './session';
-import { LineIds, Transcript } from './transcript';
+import { LiveLines, Transcript, type TranslationKeys } from './transcript';
 
 const DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024;
 const DOWNLOAD_REDIRECTS = 5;
@@ -55,11 +55,6 @@ export function linkRefusal(error: VocalStackError): LinkRefusal {
   const details = error.details as { link?: unknown } | null | undefined;
   if (details?.link === 'off' || details?.link === 'private' || details?.link === 'unresolved' || details?.link === 'invalid') {
     return details.link;
-  }
-  if (error.code === 'forbidden') return /links are switched off/i.test(error.message) ? 'off' : undefined;
-  if (error.code === 'invalid_options') {
-    if (/private (or loopback )?address|metadata or internal address/i.test(error.message)) return 'private';
-    if (/nothing answers at/i.test(error.message)) return 'unresolved';
   }
   return undefined;
 }
@@ -88,16 +83,31 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
       schema: transcriptionOptionsSchema,
     })) ?? {};
     const warnings: SharedV4Warning[] = [];
-    const translate = (opts.translate ?? []).map((t) => toVocalStackLanguage(t, 'translate', warnings)).filter((t) => t !== '');
+    const keys: TranslationKeys = new Map();
+    for (const tag of opts.translate ?? []) {
+      const code = toVocalStackLanguage(tag, 'translate', warnings);
+      if (code === '') continue;
+      const asked = keys.get(code) ?? [];
+      if (!asked.includes(tag)) asked.push(tag);
+      keys.set(code, asked);
+    }
+    const translate = [...keys.keys()];
     const session: SessionOptions = {
       latencyMode,
       ...(opts.spokenLanguage != null && {
         spokenLanguage: toVocalStackLanguage(opts.spokenLanguage, 'spokenLanguage', warnings),
       }),
       ...(opts.speakerLabels != null && { speakerLabels: opts.speakerLabels }),
-      ...(translate.length > 0 && { translate: [...new Set(translate)] }),
+      ...(translate.length > 0 && { translate }),
     };
-    return { opts, warnings, session };
+    const crop = opts.crop == null ? undefined : { startS: opts.crop.startS ?? 0, ...(opts.crop.endS != null && { endS: opts.crop.endS }) };
+    if (crop?.endS != null && crop.endS <= crop.startS) {
+      throw new InvalidArgumentError({
+        argument: 'providerOptions.vocalstack.crop',
+        message: `crop.endS (${crop.endS}) must be after crop.startS (${crop.startS}).`,
+      });
+    }
+    return { opts, warnings, session, keys: keys.size > 0 ? keys : undefined, crop };
   }
 
   #result(
@@ -156,17 +166,17 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
 
   async doGenerate(options: TranscriptionModelV4CallOptions): Promise<TranscriptionModelV4Result> {
     const started = this.config.currentDate?.() ?? new Date();
-    const { opts, warnings, session: base } = await this.#prepare(options);
+    const { warnings, session: base, keys, crop } = await this.#prepare(options);
     const bytes = audioToBytes(options.audio);
     if (bytes.byteLength === 0) {
       throw new InvalidArgumentError({ argument: 'audio', message: 'The audio is empty.' });
     }
     const request: SessionOptions = {
       ...base,
-      input: { kind: 'file', ...(opts.crop != null && { crop: { startS: opts.crop.startS, ...(opts.crop.endS != null && { endS: opts.crop.endS }) } }) },
+      input: { kind: 'file', ...(crop != null && { crop }) },
       events: { drafts: false, words: false },
     };
-    const transcript = new Transcript(true, opts.crop?.startS ?? 0, base.spokenLanguage ?? undefined);
+    const transcript = new Transcript(true, crop?.startS ?? 0, base.spokenLanguage ?? undefined, keys);
     const { client } = await clientFor(this.config, options.headers);
     const end = await runSession({
       client,
@@ -183,27 +193,23 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
 
   async doGenerateFromUrl(options: GenerateOptions & { audio: URL }): Promise<TranscriptionModelV4Result | undefined> {
     if (options.audio.protocol !== 'https:' && options.audio.protocol !== 'http:') return undefined;
-    if (localLink(options.audio)) {
+    if (localLink(options.audio) || (await resolvesInside(options.audio))) {
       if (!this.config.downloadLinksLocally) {
         throw new InvalidArgumentError({
           argument: 'audio',
-          message: `${options.audio.hostname} is on your own network, which VocalStack cannot reach. Download the file and pass its bytes, or set downloadLinksLocally: true in createVocalStack() to have the provider download it.`,
+          message: `${options.audio.hostname} points into your own network, which VocalStack cannot reach. Download the file and pass its bytes, or set downloadLinksLocally: true in createVocalStack() to have the provider download it.`,
         });
       }
       return this.#downloadAndTranscribe(options, 'The link is on your own network, so the provider downloaded it and sent the bytes.');
     }
     const started = this.config.currentDate?.() ?? new Date();
-    const { opts, warnings, session: base } = await this.#prepare(options);
+    const { warnings, session: base, keys, crop } = await this.#prepare(options);
     const request: SessionOptions = {
       ...base,
-      input: {
-        kind: 'url',
-        url: options.audio.href,
-        ...(opts.crop != null && { crop: { startS: opts.crop.startS, ...(opts.crop.endS != null && { endS: opts.crop.endS }) } }),
-      },
+      input: { kind: 'url', url: options.audio.href, ...(crop != null && { crop }) },
       events: { drafts: false, words: false },
     };
-    const transcript = new Transcript(true, opts.crop?.startS ?? 0, base.spokenLanguage ?? undefined);
+    const transcript = new Transcript(true, crop?.startS ?? 0, base.spokenLanguage ?? undefined, keys);
     const { client } = await clientFor(this.config, options.headers);
     let end: SessionEnd;
     try {
@@ -236,12 +242,11 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
   async #downloadAndTranscribe(options: GenerateOptions & { audio: URL }, why: string): Promise<TranscriptionModelV4Result> {
     const url = options.audio.href;
     const f = this.config.fetch ?? globalThis.fetch;
-    const failed = (cause: unknown, statusCode?: number, retryable = statusCode == null || statusCode >= 500) =>
+    const failed = (_cause: unknown, statusCode?: number, retryable = statusCode == null || statusCode >= 500) =>
       new APICallError({
         message: 'Could not download the audio link.',
         url,
         requestBodyValues: {},
-        cause,
         ...(statusCode != null && { statusCode }),
         isRetryable: retryable,
       });
@@ -261,9 +266,11 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
       }
     };
     let at = options.audio;
+    let previous: URL | undefined;
     let response: Response | undefined;
     for (let hop = 0; hop <= DOWNLOAD_REDIRECTS; hop++) {
-      if ((at.protocol !== 'https:' && at.protocol !== 'http:') || (!startsLocal && (await inside(at)))) {
+      const downgrade = previous?.protocol === 'https:' && at.protocol === 'http:';
+      if ((at.protocol !== 'https:' && at.protocol !== 'http:') || downgrade || (!startsLocal && (await inside(at)))) {
         throw failed(undefined, response?.status, false);
       }
       try {
@@ -274,6 +281,8 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
       }
       const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
       if (location == null) break;
+      await response.body?.cancel().catch(() => {});
+      previous = at;
       at = new URL(location, at);
     }
     if (response == null || (response.status >= 300 && response.status < 400)) throw failed(undefined, response?.status, false);
@@ -284,9 +293,18 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
   }
 
   async doStream(options: TranscriptionModelV4StreamOptions): Promise<TranscriptionModelV4StreamResult> {
+    try {
+      return await this.#openStream(options);
+    } catch (e) {
+      if (options.audio instanceof ReadableStream) cancelAudio(options.audio);
+      throw e;
+    }
+  }
+
+  async #openStream(options: TranscriptionModelV4StreamOptions): Promise<TranscriptionModelV4StreamResult> {
     const started = this.config.currentDate?.() ?? new Date();
     const format = parseInputAudioFormat(options.inputAudioFormat);
-    const { opts, warnings, session: base } = await this.#prepare(options);
+    const { opts, warnings, session: base, keys } = await this.#prepare(options);
     if (opts.crop != null) {
       throw new InvalidArgumentError({
         argument: 'providerOptions.vocalstack.crop',
@@ -316,71 +334,37 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
         const enqueue = (part: TranscriptionModelV4StreamPart) => {
           if (!done) controller.enqueue(part);
         };
-        const transcript = new Transcript(false, 0, base.spokenLanguage ?? undefined);
+        const transcript = new Transcript(false, 0, base.spokenLanguage ?? undefined, keys);
         const converter = new InputConverter(format);
-        const retracted = new Set<string>();
         let sessionId = 'session';
-        const ids = new LineIds(transcript, () => sessionId);
-        let lastDraft = '';
-        let deltas = 0;
+        const lines = new LiveLines(transcript, () => sessionId, {
+          partial: (id, text, extra) => enqueue({ type: 'transcript-partial', id, text, ...extra }),
+          delta: (id, delta) => enqueue({ type: 'transcript-delta', id, delta }),
+          final: (id, line, text, replaces) =>
+            enqueue({
+              type: 'transcript-final',
+              id,
+              text,
+              startSecond: line.start,
+              endSecond: line.end,
+              providerMetadata: {
+                vocalstack: {
+                  seq: line.seq,
+                  speaker: line.speaker,
+                  ...transcript.speakerFields(line.speaker),
+                  ...(line.language != null && { language: line.language }),
+                  ...(line.confidence != null && { confidence: line.confidence }),
+                  ...(replaces && { replaces: true }),
+                },
+              },
+            }),
+        });
+        const retracted = lines.retracted;
         enqueue({ type: 'stream-start', warnings });
         const onFrame = (frame: ServerFrame) => {
           if (done) return;
           if (includeRaw) enqueue({ type: 'raw', rawValue: frame });
-          const change = transcript.apply(frame);
-          if (change.kind === 'retracted') {
-            ids.retracted(change.seqs);
-            lastDraft = '';
-            for (const seq of change.seqs) {
-              retracted.add(ids.id(seq));
-              enqueue({ type: 'transcript-partial', id: ids.id(seq), text: '', providerMetadata: { vocalstack: { retracted: true } } });
-            }
-            return;
-          }
-          if (change.kind === 'draft') {
-            if (change.text === lastDraft) return;
-            lastDraft = change.text;
-            enqueue({
-              type: 'transcript-partial',
-              id: ids.draft(),
-              text: change.text,
-              ...(change.start != null && { startSecond: change.start }),
-            });
-          } else if (change.kind === 'committed' && !change.again) {
-            const text = change.line.text.trim();
-            if (text === '') return;
-            const { stale } = ids.committed(change.line.seq);
-            if (stale != null) {
-              lastDraft = '';
-              enqueue({ type: 'transcript-partial', id: stale, text: '' });
-            }
-            const again = retracted.delete(ids.id(change.line.seq));
-            if (!again) {
-              enqueue({
-                type: 'transcript-delta',
-                id: `${sessionId}:${change.line.seq}`,
-                delta: deltas === 0 ? text : `${separatorFor(change.line.language)}${text}`,
-              });
-              deltas++;
-            }
-            enqueue({
-              type: 'transcript-final',
-              id: `${sessionId}:${change.line.seq}`,
-              text,
-              startSecond: change.line.start,
-              endSecond: change.line.end,
-              providerMetadata: {
-                vocalstack: {
-                  seq: change.line.seq,
-                  speaker: change.line.speaker,
-                  ...transcript.speakerFields(change.line.speaker),
-                  ...(change.line.language != null && { language: change.line.language }),
-                  ...(change.line.confidence != null && { confidence: change.line.confidence }),
-                  ...(again && { replaces: true }),
-                },
-              },
-            });
-          }
+          lines.handle(transcript.apply(frame));
         };
         const feed = liveFeed(audio, converter, clock);
         void (async () => {

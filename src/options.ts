@@ -15,7 +15,7 @@ const transcriptionOptions = () =>
       translate: z.array(z.string().min(1)).max(10).nullish(),
       crop: z
         .object({
-          startS: z.number().min(0),
+          startS: z.number().min(0).nullish(),
           endS: z.number().positive().nullish(),
         })
         .nullish(),

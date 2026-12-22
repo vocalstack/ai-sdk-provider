@@ -187,7 +187,7 @@ describe('links VocalStack will not fetch', () => {
       expect(result?.text, reason).toBe('Downloaded.');
       expect(result?.warnings, reason).toEqual([expect.objectContaining({ type: 'other' })]);
     }
-    server.script = refuse(403, 'forbidden', 'Links are switched off for this account. Upload the recording as a file.');
+    server.script = refuse(403, 'forbidden', 'Links are switched off for this account. Upload the recording as a file.', { link: 'off' });
     expect((await link(true))?.warnings[0]).toMatchObject({ message: expect.stringMatching(/switched off/) });
   });
 
@@ -200,14 +200,12 @@ describe('links VocalStack will not fetch', () => {
     expect(server.sessions.filter((s) => (s.options.input as { kind: string }).kind === 'file')).toHaveLength(0);
   });
 
-  it('reads the API wording when there is no reason code', async () => {
+  it('does not guess a reason from the wording when there is no reason code', async () => {
     server.media.set('/remote.mp3', { type: 'audio/mpeg', body: new Uint8Array(64).fill(1) });
     server.script = refuse(400, 'invalid_options', 'input.url: nothing answers at that address, check the link');
-    expect((await link(true))?.text).toBe('Downloaded.');
-    server.script = refuse(400, 'invalid_options', 'input.url must be http or https');
-    await expect(link(true)).rejects.toThrow(APICallError);
-    server.script = refuse(403, 'forbidden', 'This key lacks the write scope.');
-    await expect(link(true)).rejects.toThrow(/write scope/);
+    await expect(link(true)).rejects.toThrow(/nothing answers/);
+    server.script = refuse(403, 'forbidden', 'Links are switched off for this account.');
+    await expect(link(true)).rejects.toThrow(/switched off/);
   });
 });
 
@@ -778,5 +776,110 @@ describe('connections that drop', () => {
     expect(await result.text).toBe('Before. After.');
     expect(errors).toEqual([]);
     expect(server.sessions).toHaveLength(1);
+  });
+});
+
+describe('round five', () => {
+  it('returns translations under the tags that were asked for', async () => {
+    server.script = {
+      onEof: (ws) => {
+        send(ws, committed(0, 0, 1, 'Hello.', { translations: { pt: 'Olá.', no: 'Hei.', jw: 'Halo.' } }));
+        send(ws, sentence(0, 'Hello.', { pt: 'Olá.', no: 'Hei.', jw: 'Halo.' }));
+        done(ws, 1);
+      },
+    };
+    const result = await transcribe({
+      model: provider().transcription(),
+      audio: new Uint8Array(10).fill(1),
+      providerOptions: { vocalstack: { translate: ['pt-BR', 'nb', 'jv'] } },
+    });
+    const meta = result.providerMetadata?.vocalstack as { segments: Array<{ translations: unknown }>; sentences: Array<{ translations: unknown }> };
+    const want = { 'pt-BR': 'Olá.', nb: 'Hei.', jv: 'Halo.' };
+    expect(meta.segments[0].translations).toEqual(want);
+    expect(meta.sentences[0].translations).toEqual(want);
+    expect(server.sessions[0].options.translate).toEqual(['pt', 'no', 'jw']);
+  });
+
+  it('warns when the spoken language is known by another code', async () => {
+    server.script = { onEof: (ws) => { send(ws, committed(0, 0, 1, 'Hei.', { language: 'no' })); done(ws, 1); } };
+    const result = await transcribe({ model: provider().transcription(), audio: new Uint8Array(10).fill(1), providerOptions: { vocalstack: { spokenLanguage: 'nb' } } });
+    expect(result.warnings).toEqual([expect.objectContaining({ type: 'compatibility', feature: 'spokenLanguage' })]);
+  });
+
+  it('takes crop with only an end, and refuses an end before the start', async () => {
+    server.script = { onEof: (ws) => { send(ws, committed(0, 0, 1, 'Cropped.')); done(ws, 1); } };
+    await transcribe({ model: provider().transcription(), audio: new Uint8Array(10).fill(1), providerOptions: { vocalstack: { crop: { endS: 90 } } } });
+    expect(server.sessions[0].options.input).toEqual({ kind: 'file', crop: { startS: 0, endS: 90 } });
+    await expect(
+      transcribe({ model: provider().transcription(), audio: new Uint8Array(10).fill(1), providerOptions: { vocalstack: { crop: { startS: 30, endS: 10 } } } }),
+    ).rejects.toThrow(/must be after/);
+  });
+
+  it('cancels the input audio when the stream cannot start', async () => {
+    let cancelled = false;
+    const audio = new ReadableStream<Uint8Array>({ cancel: () => { cancelled = true; } });
+    await expect(
+      provider().transcription().doStream({ audio, inputAudioFormat: { type: 'audio/pcm' }, providerOptions: { vocalstack: { nope: 1 } } }),
+    ).rejects.toThrow();
+    expect(cancelled).toBe(true);
+  });
+
+  it('never sends VocalStack a public name that points into your own network', async () => {
+    server.script = { onEof: (ws) => done(ws, 1) };
+    await expect(provider().transcription().doGenerateFromUrl({ audio: new URL('https://sneaky.example.com/a.mp3') })).rejects.toThrow(/own network/);
+    expect(server.sessions).toHaveLength(0);
+  });
+
+  it('does not follow a redirect from https to http, and the error carries no cause', async () => {
+    server.script = {
+      create: (options: Record<string, unknown>) =>
+        (options.input as { kind: string }).kind === 'url'
+          ? { status: 403, body: { code: 'forbidden', status: 403, message: 'off', data: { retryable: false, details: { link: 'off' } } } }
+          : undefined,
+      onEof: (ws) => done(ws, 1),
+    };
+    const fetch = (async (input: unknown, init?: RequestInit) => {
+      const u = String(input);
+      if (u.startsWith('https://media.example.com')) return new Response(null, { status: 302, headers: { location: 'http://cdn.example.com/a.mp3' } });
+      if (u.startsWith('http://cdn.example.com')) throw new Error('should not be fetched');
+      return globalThis.fetch(input as string, init);
+    }) as typeof globalThis.fetch;
+    const vs = createVocalStack({ apiKey: 'vs_key_test', baseURL: server.url, downloadLinksLocally: true, fetch });
+    const err = await vs.transcription().doGenerateFromUrl({ audio: new URL('https://media.example.com/a.mp3') }).catch((e) => e);
+    expect(err.message).toBe('Could not download the audio link.');
+    expect(err.cause).toBeUndefined();
+  });
+
+  it('knows the reserved names and ranges as your own network', () => {
+    for (const u of ['http://localhost.localdomain/a', 'http://box.test/a', 'http://a.example/a', 'http://x.invalid/a', 'http://192.88.99.1/a', 'http://[::ffff:0:a00:1]/a', 'http://[100::1]/a']) {
+      expect(localLink(new URL(u)), u).toBe(true);
+    }
+  });
+
+  it('clears a shown draft when an empty line takes its place', async () => {
+    server.script = {
+      onReady: (ws) => {
+        send(ws, committed(0, 0, 1, 'One.'));
+        send(ws, { type: 'transcript.retracted', seqs: [0], fromMediaS: 0 });
+        send(ws, { type: 'transcript.draft', segments: [{ speaker: 0, start: 0, end: 1, text: 'Uh' }] });
+        send(ws, committed(5, 0, 1, ' '));
+        send(ws, committed(6, 1, 2, 'Real.'));
+      },
+      onEof: (ws) => done(ws, 1),
+    };
+    const result = streamTranscription({ model: provider().transcription(), audio: silence(0.3), inputAudioFormat: { type: 'audio/pcm' } });
+    const partials: Array<[string | undefined, string]> = [];
+    for await (const part of result.fullStream) if (part.type === 'transcript-partial') partials.push([part.id, part.text]);
+    expect(partials).toEqual([['rs_0:0', ''], ['rs_0:0', 'Uh'], ['rs_0:0', '']]);
+  });
+
+  it('refuses audio parameters it cannot honour', async () => {
+    await expect(
+      provider().transcription().doStream({ audio: silence(0.1), inputAudioFormat: { type: 'audio/pcm;encoding=float32' } }),
+    ).rejects.toThrow(/encoding=float32/);
+  });
+
+  it('names the model kind in an unknown model error', () => {
+    expect(() => provider().speechTranslation('nova' as never)).toThrow(/speech translation model 'nova'/);
   });
 });

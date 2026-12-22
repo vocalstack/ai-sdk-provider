@@ -8,6 +8,8 @@
 
 ## Setup
 
+> Not on npm yet: the first release, 0.0.1, is coming soon.
+
 ```bash
 npm install @vocalstack/ai-sdk-provider ai
 ```
@@ -74,9 +76,9 @@ const { text } = await transcribe({
 });
 ```
 
-VocalStack fetches links from its own servers, so it can't reach a link on your own network, and it refuses some links: one that resolves to a private address, one whose host doesn't answer, or any link when links are switched off for your account. By default `transcribe()` then throws, and a link to your own network (`localhost`, a private or link-local address, a host name with no dot, or a `.local`, `.localhost`, `.internal`, `.lan`, `.home`, `.home.arpa`, `.intranet` or `.corp` name) is refused before anything is sent to VocalStack. Download such a file yourself and pass the bytes.
+VocalStack fetches links from its own servers, so it can't reach a link on your own network, and it refuses some links: one that resolves to a private address, one whose host doesn't answer, or any link when links are switched off for your account. By default `transcribe()` then throws, and a link to your own network is refused before anything is sent to VocalStack: `localhost`, a private, link-local or reserved address, a host name with no dot, a `.local`, `.localhost`, `.localdomain`, `.internal`, `.lan`, `.home`, `.home.arpa`, `.intranet`, `.corp`, `.test`, `.example` or `.invalid` name, and, where Node.js can look addresses up, a public name that points to such an address. This keeps refusals from counting against your account. Download such a file yourself and pass the bytes.
 
-With `downloadLinksLocally: true` the provider downloads it from where your code runs (following up to 5 redirects, up to `downloadMaxBytes`) and sends the bytes instead, with a warning in the result: for a link on your own network, a host VocalStack found no answer at, and when links are switched off for your account (the warning carries VocalStack's message, so you learn about it). It never does so for a link VocalStack refused as a private address. Before downloading a public link, and before following each redirect, the provider looks up the address the name points to and refuses one on your own network or a name that doesn't resolve; this needs Node.js (`process.getBuiltinModule`), so where there is no DNS lookup, as on edge runtimes, it downloads only links that are on your own network by name. The lookup is a check, not a guarantee: the download looks the name up again, so a name that changes its answer in between can still reach your network. Only turn it on when you trust the links you pass: if your app takes links from its users, download them with your own code instead. A failed download says only "Could not download the audio link." (the status is in `statusCode`), so it tells a user nothing about your network. To control the download yourself instead, download the file with your own code, or with the AI SDK's `download` option on `transcribe()`, and pass the bytes.
+With `downloadLinksLocally: true` the provider downloads it from where your code runs (through your `fetch` if you set one, following up to 5 redirects but never from https to http, up to `downloadMaxBytes`) and sends the bytes instead, with a warning in the result: for a link on your own network, a host VocalStack found no answer at, and when links are switched off for your account (the warning carries VocalStack's message, so you learn about it). It never does so for a link VocalStack refused as a private address. Before downloading a public link, and before following each redirect, the provider looks up the address the name points to and refuses one on your own network or a name that doesn't resolve; this needs Node.js (`process.getBuiltinModule`), so where there is no DNS lookup, as on edge runtimes, it downloads only links that are on your own network by name. The lookup is a check, not a guarantee: the download looks the name up again, so a name that changes its answer in between can still reach your network. Only turn it on when you trust the links you pass: if your app takes links from its users, download them with your own code instead. A failed download says only "Could not download the audio link.", with the status in `statusCode` and no underlying `cause`; the error still names the link you passed. To control the download yourself instead, download the file with your own code, or with the AI SDK's `download` option on `transcribe()`, and pass the bytes.
 
 A link VocalStack refused as private also counts against your account, and enough of them switch links off; check the links you pass on.
 
@@ -103,10 +105,10 @@ await transcribe({
 | --- | --- |
 | `spokenLanguage` | The language spoken. Left out, VocalStack detects it, per line |
 | `speakerLabels` | `auto` (labels when there is more than one speaker), `on` or `off` |
-| `translate` | Up to 10 languages to translate every line into |
-| `crop` | Files and links only (refused on a live stream). Transcribe only from `startS` to `endS` seconds; times in the result still count from the start of the file and `durationInSeconds` is the window's length. The whole file or link is still billed: cut the audio yourself to pay for less |
+| `translate` | Up to 10 languages to translate every line into. Translations come back under the tags you passed (`pt-BR`, `nb`), even where VocalStack uses another code for them |
+| `crop` | Files and links only (refused on a live stream). Transcribe only from `startS` (default 0) to `endS` seconds; times in the result still count from the start of the file and `durationInSeconds` is the window's length. The whole file or link is still billed: cut the audio yourself to pay for less |
 
-Language tags may carry a region (`en-US`); VocalStack uses the language part and reports a warning when it drops one. Unknown option names are refused, so a typo fails at once instead of being ignored.
+Language tags may carry a region (`en-US`); VocalStack uses the language part and reports a warning when it drops one, or when it knows the language by another code (`nb` is `no`). Unknown option names are refused, so a typo fails at once instead of being ignored.
 
 Segments always come with their times. With `timestampGranularities: ['word']`, word timings come in `words` when VocalStack sends them; when it sends none, a warning says so.
 
@@ -159,7 +161,7 @@ Input formats:
 | `audio/pcmu`, `audio/basic` | G.711 μ-law, as phone systems send it (default 8 kHz) |
 | `audio/pcma` | G.711 A-law (default 8 kHz) |
 
-The rate may also be given in the type, as in `audio/pcm;rate=24000`; `inputAudioFormat.rate` wins when both are set. Audio must be mono: a type with `channels` other than 1 is refused. The provider converts the audio to 16 kHz on your side; this costs more CPU the higher the rate (a few hundredths of a second per second of 192 kHz audio on a laptop), so prefer 16 to 48 kHz.
+The rate may also be given in the type, as in `audio/pcm;rate=24000`; `inputAudioFormat.rate` wins when both are set. Audio must be mono: a type with `channels` other than 1 is refused, and so is any other parameter (`encoding=float32`, say), since only the type says how the samples are written. The provider converts the audio to 16 kHz on your side; this costs more CPU the higher the rate (a few hundredths of a second per second of 192 kHz audio on a laptop), so prefer 16 to 48 kHz.
 
 The provider reads the audio no further than 10 seconds ahead of real time, counted from when you start the stream, in half-second pieces: audio that piled up while the session was starting goes out at once, and a recorded file passed as a live stream is sent at about the speed it plays without blocking your app.
 

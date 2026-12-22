@@ -157,8 +157,8 @@ describe('transcribe (file)', () => {
       providerOptions: { vocalstack: { translate: ['es-ES', 'es'] } },
     });
     const meta = result.providerMetadata?.vocalstack as { segments: Array<{ translations?: Record<string, string> }>; sentences: unknown[] };
-    expect(meta.segments[0].translations).toEqual({ es: 'Buenos días.' });
-    expect(meta.sentences).toHaveLength(1);
+    expect(meta.segments[0].translations).toEqual({ 'es-ES': 'Buenos días.', es: 'Buenos días.' });
+    expect(meta.sentences).toEqual([expect.objectContaining({ translations: { 'es-ES': 'Buenos días.', es: 'Buenos días.' } })]);
     expect(server.sessions[0].options.translate).toEqual(['es']);
   });
 

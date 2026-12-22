@@ -16,12 +16,15 @@ const MAX_RATE = 192_000;
 export const SUPPORTED_INPUT =
   'audio/pcm (16-bit signed little-endian, mono), audio/L16 (16-bit signed big-endian, mono, RFC 2586), audio/pcmu (G.711 mu-law, mono) or audio/pcma (G.711 A-law, mono), at an integer sample rate from 8000 to 192000 Hz';
 
-export function parseMediaType(type: string | undefined, argument = 'inputAudioFormat'): { type: string; rate?: number } {
+export function parseMediaType(type: string | undefined, argument = 'inputAudioFormat'): { type: string; rate?: number; others: string[] } {
   const [head, ...params] = (type ?? '').split(';');
   let rate: number | undefined;
+  const others: string[] = [];
   for (const param of params) {
     const [key, value] = param.split('=').map((s) => s.trim());
     const name = key?.toLowerCase();
+    if (name == null || name === '') continue;
+    if (name !== 'rate' && name !== 'channels') others.push(param.trim());
     if (name === 'rate' && value != null && value !== '') rate = Number(value);
     if (name === 'channels' && value !== '1') {
       throw new InvalidArgumentError({
@@ -30,7 +33,7 @@ export function parseMediaType(type: string | undefined, argument = 'inputAudioF
       });
     }
   }
-  return { type: head.trim().toLowerCase(), ...(rate != null && { rate }) };
+  return { type: head.trim().toLowerCase(), ...(rate != null && { rate }), others };
 }
 
 export function parseInputAudioFormat(format: { type: string; rate?: number } | undefined): InputAudio {
@@ -46,6 +49,12 @@ export function parseInputAudioFormat(format: { type: string; rate?: number } | 
           : type === 'audio/pcma'
             ? 'pcm_alaw'
             : undefined;
+  if (media.others.length > 0) {
+    throw new InvalidArgumentError({
+      argument: 'inputAudioFormat',
+      message: `VocalStack takes ${SUPPORTED_INPUT}, described by its type and rate only; '${format?.type}' has ${media.others.map((p) => `'${p}'`).join(', ')}, which it cannot honour.`,
+    });
+  }
   const rate = format?.rate ?? media.rate ?? (encoding === 'pcm_s16le' || encoding === 'pcm_s16be' ? ENGINE_RATE : 8_000);
   if (encoding == null || !Number.isInteger(rate) || rate < MIN_RATE || rate > MAX_RATE) {
     throw new InvalidArgumentError({

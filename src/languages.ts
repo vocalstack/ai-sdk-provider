@@ -28,7 +28,17 @@ export function toVocalStackLanguage(
 ): string {
   const clean = tag.trim().replace(/_/g, '-').toLowerCase();
   if (clean === '') return clean;
-  if (ALIASES[clean]) return ALIASES[clean];
+  if (ALIASES[clean]) {
+    const code = ALIASES[clean];
+    if (setting !== 'translate' && fromVocalStackLanguage(code) !== clean) {
+      warnings.push({
+        type: 'compatibility',
+        feature: setting,
+        details: `VocalStack knows '${tag}' as '${code}': results name the language '${fromVocalStackLanguage(code)}'.`,
+      });
+    }
+    return code;
+  }
   const primary = clean.split('-')[0];
   const code = ALIASES[primary] ?? primary;
   if (code !== clean) {
