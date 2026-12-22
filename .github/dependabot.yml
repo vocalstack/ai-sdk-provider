@@ -9,6 +9,7 @@ updates:
         patterns: ['ai', '@ai-sdk/*']
       dev:
         dependency-type: development
+        exclude-patterns: ['ai', '@ai-sdk/*']
     ignore:
       - dependency-name: typescript
         update-types: ['version-update:semver-major']
