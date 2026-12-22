@@ -38,6 +38,7 @@ import { QUEUED_PARTS, LiveLines, Transcript, type TranslationKeys } from './tra
 
 const DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024;
 const DOWNLOAD_REDIRECTS = 5;
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 
 type DownloadFailure = 'dns' | 'scheme' | 'downgrade' | 'inside' | 'redirect_inside' | 'network' | 'bad_redirect' | 'too_many_redirects' | 'status';
 
@@ -187,6 +188,7 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
 
   async doGenerateFromUrl(options: GenerateOptions & { audio: URL }): Promise<TranscriptionModelV4Result | undefined> {
     if (options.audio.protocol !== 'https:' && options.audio.protocol !== 'http:') return undefined;
+    await this.#prepare(options);
     if (localLink(options.audio)) {
       if (!this.config.downloadLinksLocally) {
         throw new InvalidArgumentError({
@@ -239,7 +241,7 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
   async #downloadAndTranscribe(options: GenerateOptions & { audio: URL }, why: string, startsLocal = false): Promise<TranscriptionModelV4Result> {
     const url = options.audio.href;
     const f = this.config.fetch ?? globalThis.fetch;
-    const failed = (reason: DownloadFailure, statusCode?: number, retryable = statusCode == null || statusCode >= 500) =>
+    const failed = (reason: DownloadFailure, statusCode?: number, retryable = statusCode == null || statusCode >= 500 || statusCode === 408 || statusCode === 429) =>
       new APICallError({
         message: 'Could not download the audio link.',
         url,
@@ -270,13 +272,20 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
       if (previous?.protocol === 'https:' && at.protocol === 'http:') throw failed('downgrade', response?.status, false);
       if (!startsLocal && (await inside(at))) throw failed(hop === 0 ? 'inside' : 'redirect_inside', response?.status, false);
       try {
-        response = await f(at.href, { signal: options.abortSignal, redirect: 'manual' });
+        const limit = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+        response = await f(at.href, { signal: options.abortSignal ? AbortSignal.any([options.abortSignal, limit]) : limit, redirect: 'manual' });
       } catch (e) {
         if (options.abortSignal?.aborted) throw e;
         throw failed('network');
       }
       const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
-      if (location == null) break;
+      if (location == null) {
+        if (response.status >= 300 && response.status < 400) {
+          await response.body?.cancel().catch(() => {});
+          throw failed('status', response.status, false);
+        }
+        break;
+      }
       await response.body?.cancel().catch(() => {});
       previous = at;
       try {

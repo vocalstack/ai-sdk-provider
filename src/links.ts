@@ -1,4 +1,4 @@
-const LOCAL_SUFFIXES = ['.localhost', '.localdomain', '.local', '.internal', '.lan', '.home', '.home.arpa', '.intranet', '.corp', '.test', '.example', '.invalid'];
+const LOCAL_SUFFIXES = ['.localhost', '.localdomain', '.local', '.internal', '.lan', '.home', '.home.arpa', '.intranet', '.corp', '.test', '.example', '.invalid', '.svc'];
 
 function ipv4(host: string): number[] | undefined {
   const parts = host.split('.');

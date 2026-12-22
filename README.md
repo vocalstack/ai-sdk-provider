@@ -42,7 +42,7 @@ const vocalstack = createVocalStack({
 | `downloadLinksLocally` | `false` | Let the provider download a link itself when VocalStack can't (see below) |
 | `downloadMaxBytes` | 512 MiB | The largest file `downloadLinksLocally` downloads |
 
-The provider sends `x-vocalstack-client: ai-sdk/<version>` so VocalStack can tell its sessions apart; a header of that name in `headers` wins. `headers` and `fetch` apply to the HTTP requests (starting a session, the language list). The live connection is a WebSocket opened directly to VocalStack, so a proxy set up through `fetch` does not carry it.
+The provider sends `x-vocalstack-client: ai-sdk/<version>` so VocalStack can tell its sessions apart; a header of that name in `headers` wins. The language list (fetched once an hour for speech translation, starting when the model is made) gets the provider's `headers`, not a call's own. `headers` and `fetch` apply to the HTTP requests (starting a session, the language list). The live connection is a WebSocket opened directly to VocalStack, so a proxy set up through `fetch` does not carry it.
 
 ## Models
 

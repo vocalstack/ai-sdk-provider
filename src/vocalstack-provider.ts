@@ -30,6 +30,16 @@ const LANGUAGES_TIMEOUT_MS = 5_000;
 const LANGUAGES_KEPT_MS = 60 * 60 * 1000;
 const LANGUAGES_RETRY_MS = 60 * 1000;
 
+function languageHeaders(given: Record<string, string> | undefined): Record<string, string> {
+  const own = Object.entries(given ?? {}).filter(([k]) => k.toLowerCase() !== 'authorization');
+  const named = (name: string) => own.some(([k]) => k.toLowerCase() === name);
+  return {
+    ...(!named('x-vocalstack-client') && { 'x-vocalstack-client': `ai-sdk/${VERSION}` }),
+    ...Object.fromEntries(own),
+    ...(!named('accept') && { accept: 'application/json' }),
+  };
+}
+
 export function createVocalStack(settings: VocalStackProviderSettings = {}): VocalStackProvider {
   const baseURLNow = () =>
     withoutTrailingSlash(
@@ -50,11 +60,7 @@ export function createVocalStack(settings: VocalStackProviderSettings = {}): Voc
     const attempt = (async () => {
       try {
         const res = await f(`${baseURLNow()}/v1/languages`, {
-          headers: {
-            ...Object.fromEntries(Object.entries(settings.headers ?? {}).filter(([k]) => k.toLowerCase() !== 'authorization')),
-            'x-vocalstack-client': `ai-sdk/${VERSION}`,
-            accept: 'application/json',
-          },
+          headers: languageHeaders(settings.headers),
           signal: AbortSignal.timeout(LANGUAGES_TIMEOUT_MS),
         });
         if (!res.ok) return null;
@@ -109,6 +115,7 @@ export function createVocalStack(settings: VocalStackProviderSettings = {}): Voc
   };
   const speechTranslation = (modelId: string = 'auto') => {
     known(modelId, 'speechModel');
+    void lookup();
     return new VocalStackSpeechTranslationModel(modelId as VocalStackModelId, { ...config(), provider: 'vocalstack.speech-translation', voiceLanguages });
   };
   const none = (modelType: 'languageModel' | 'embeddingModel' | 'imageModel') => (modelId: string) => {

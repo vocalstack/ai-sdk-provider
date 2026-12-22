@@ -7,7 +7,7 @@ import {
   type JSONObject,
   type SharedV4Warning,
 } from '@ai-sdk/provider';
-import { convertBase64ToUint8Array, parseProviderOptions } from '@ai-sdk/provider-utils';
+import { convertBase64ToUint8Array, parseProviderOptions, readResponseWithSizeLimit } from '@ai-sdk/provider-utils';
 import type { ServerFrame, SessionOptions } from '@vocalstack/js-sdk';
 import { InputConverter, defaultedRateWarning, parseInputAudioFormat, parseMediaType, liveAudio } from './audio';
 import { fromVocalStackLanguage, separatorFor, toVocalStackLanguage } from './languages';
@@ -49,6 +49,9 @@ export function parseOutputAudioFormat(format: { type: string; rate?: number } |
     message: `VocalStack sends translated speech as audio/ogg (Opus, one clip a part, the default) audio/pcm (16-bit little-endian, mono) or audio/L16 (16-bit big-endian, mono); got ${JSON.stringify(format)}.`,
   });
 }
+
+const CLIP_TIMEOUT_MS = 30_000;
+const CLIP_MAX_BYTES = 16 * 1024 * 1024;
 
 export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV4 {
   readonly specificationVersion = 'v4';
@@ -191,6 +194,32 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
         });
         const retracted = lines.retracted;
 
+        const speakSentence = (s: { sentenceId: number; speaker: number; start: number; end: number; text: string; language?: string | null; translations?: Record<string, string> | null }) => {
+          if (spoken.has(s.sentenceId)) return;
+          const text = translationOf(s);
+          if (text == null) return;
+          spoken.add(s.sentenceId);
+          const id = `${sessionId}:s${s.sentenceId}`;
+          enqueue({ type: 'output-text-delta', id, delta: outputDeltas === 0 ? text : `${separatorFor(target)}${text}` });
+          outputDeltas++;
+          enqueue({
+            type: 'output-text-final',
+            id,
+            text,
+            providerMetadata: {
+              vocalstack: {
+                sentenceId: s.sentenceId,
+                speaker: s.speaker,
+                ...transcript.speakerFields(s.speaker),
+                start: s.start,
+                end: s.end,
+                sourceText: s.text,
+                ...(s.language != null && { sourceLanguage: fromVocalStackLanguage(s.language) }),
+              },
+            },
+          });
+        };
+
         enqueue({ type: 'stream-start', warnings });
         const onFrame = (frame: ServerFrame) => {
           if (done) return;
@@ -199,33 +228,8 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
           lines.handle(change);
           if (change.kind === 'sentence') {
             const s = change.sentence;
-            if (s.status !== 'closed' || s.provisional === true || spoken.has(s.sentenceId)) return;
-            const text = translationOf(s);
-            if (text == null) return;
-            spoken.add(s.sentenceId);
-            const id = `${sessionId}:s${s.sentenceId}`;
-            enqueue({
-              type: 'output-text-delta',
-              id,
-              delta: outputDeltas === 0 ? text : `${separatorFor(target)}${text}`,
-            });
-            outputDeltas++;
-            enqueue({
-              type: 'output-text-final',
-              id,
-              text,
-              providerMetadata: {
-                vocalstack: {
-                  sentenceId: s.sentenceId,
-                  speaker: s.speaker,
-                  ...transcript.speakerFields(s.speaker),
-                  start: s.start,
-                  end: s.end,
-                  sourceText: s.text,
-                  ...(s.language != null && { sourceLanguage: fromVocalStackLanguage(s.language) }),
-                },
-              },
-            });
+            if (s.status !== 'closed' || s.provisional === true) return;
+            speakSentence(s);
             return;
           }
           if (frame.type === 'transcript.voice') {
@@ -238,14 +242,14 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
               const at = new URL(link!, config.baseURL);
               const own = at.origin === new URL(config.baseURL).origin && frame.oggUrl == null;
               const res = await (config.fetch ?? globalThis.fetch)(at.href, {
-                signal: abortSignal,
+                signal: AbortSignal.any([abortSignal, AbortSignal.timeout(CLIP_TIMEOUT_MS)]),
                 ...(own && { headers: { authorization: `Bearer ${config.apiKey()}` } }),
               });
               if (!res.ok) {
                 await res.body?.cancel().catch(() => {});
                 throw new Error(`the clip link answered ${res.status}`);
               }
-              return new Uint8Array(await res.arrayBuffer());
+              return readResponseWithSizeLimit({ response: res, url: at.href, maxBytes: CLIP_MAX_BYTES });
             };
             const meta: JSONObject = {
               sentenceId: frame.sentenceId,
@@ -311,6 +315,7 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
             });
             await audioChain;
             if (done) return;
+            for (const s of transcript.orderedSentences()) if (s.status === 'closed') speakSentence(s);
             const early = endedEarlyError(end.doneReason);
             if (early != null) enqueue({ type: 'error', error: early });
             const outputText = transcript

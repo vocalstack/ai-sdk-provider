@@ -1060,3 +1060,55 @@ describe('clip order, download reasons and the language list', () => {
     expect(seen[0].get('x-vocalstack-client')).toMatch(/^ai-sdk\//);
   });
 });
+
+describe('the end of a session and option checks', () => {
+  it('sends a translated sentence that was still provisional at the end as a final part', async () => {
+    server.script = {
+      onReady: (ws) => {
+        send(ws, committed(0, 0, 1, 'Last words.'));
+        send(ws, { type: 'transcript.sentence', sentence: { sentenceId: 0, status: 'closed', provisional: true, text: 'Last words.', seqs: [0], speaker: 0, start: 0, end: 1, language: 'en', translations: { es: 'Últimas palabras.' } } });
+      },
+      onEof: (ws) => done(ws, 1),
+    };
+    const result = streamSpeechTranslation({ model: provider().speechTranslation(), audio: silence(0.2), inputAudioFormat: { type: 'audio/pcm', rate: 16000 }, targetLanguage: 'es', providerOptions: { vocalstack: { voice: false } } });
+    const finals: string[] = [];
+    for await (const part of result.fullStream) if (part.type === 'output-text-final') finals.push(part.text);
+    expect(finals).toEqual(['Últimas palabras.']);
+  });
+
+  it('checks the options before downloading a local link', async () => {
+    let fetched = 0;
+    const fetch = (async (input: unknown, init?: RequestInit) => {
+      if (String(input).includes('/local.wav')) fetched++;
+      return globalThis.fetch(input as string, init);
+    }) as typeof globalThis.fetch;
+    const vs = createVocalStack({ apiKey: 'vs_key_test', baseURL: server.url, downloadLinksLocally: true, fetch });
+    await expect(
+      vs.transcription().doGenerateFromUrl({ audio: new URL(`${server.url}/local.wav`), providerOptions: { vocalstack: { speakerLabel: 'on' } } }),
+    ).rejects.toThrow();
+    expect(fetched).toBe(0);
+  });
+
+  it('reports a redirect with no Location as a status failure', async () => {
+    const fetch = (async (input: unknown, init?: RequestInit) => {
+      if (String(input).includes('/nolocation')) return new Response(null, { status: 302 });
+      return globalThis.fetch(input as string, init);
+    }) as typeof globalThis.fetch;
+    const vs = createVocalStack({ apiKey: 'vs_key_test', baseURL: server.url, downloadLinksLocally: true, fetch });
+    const err = await vs.transcription().doGenerateFromUrl({ audio: new URL(`${server.url}/nolocation`) }).catch((e) => e);
+    expect(err.data).toEqual({ reason: 'status' });
+    expect(err.statusCode).toBe(302);
+  });
+
+  it('lets a client header in headers win on the language list too', async () => {
+    const seen: Headers[] = [];
+    const fetch = (async (input: unknown, init?: RequestInit) => {
+      if (String(input).endsWith('/v1/languages')) seen.push(new Headers(init?.headers));
+      return globalThis.fetch(input as string, init);
+    }) as typeof globalThis.fetch;
+    const vs = createVocalStack({ apiKey: 'vs_key_test', baseURL: server.url, fetch, headers: { 'X-VocalStack-Client': 'mine/1' } });
+    vs.speechTranslation();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(seen[0]?.get('x-vocalstack-client')).toBe('mine/1');
+  });
+});
