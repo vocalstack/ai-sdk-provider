@@ -60,13 +60,13 @@
     "opus-decoder": "^0.7.12"
   },
   "peerDependencies": {
-    "ai": "^7.1.4",
+    "ai": "^7.1.15",
     "zod": "^3.25.76 || ^4.1.8"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/ws": "^8.18.2",
-    "ai": "^7.1.4",
+    "ai": "^7.1.15",
     "tsup": "^9.0.0",
     "typescript": "~5.9",
     "vitest": "^5.1.2",
