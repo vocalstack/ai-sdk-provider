@@ -345,10 +345,8 @@ export class LiveLines {
     }
     if (change.kind !== 'committed' || change.again) return;
     const { stale } = ids.committed(change.line.seq);
-    if (stale != null) {
-      this.#lastDraft = '';
-      this.parts.partial(stale, '', {});
-    }
+    this.#lastDraft = '';
+    if (stale != null) this.parts.partial(stale, '', {});
     const text = change.line.text.trim();
     if (text === '') return;
     const id = ids.id(change.line.seq);

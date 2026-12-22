@@ -283,6 +283,25 @@ describe('what the stream reports', () => {
     expect((await result.providerMetadata).vocalstack).toMatchObject({ retracted: ['rs_0:2'] });
   });
 
+  it('shows the draft of a line that says the same as the line before it, and no empty draft after a line', async () => {
+    const draft = (text: string, start: number): Frame => ({ type: 'transcript.draft', segments: text === '' ? [] : [{ speaker: 0, start, end: start + 1, text }] });
+    server.script = {
+      onReady: (ws) => {
+        send(ws, draft('Yes.', 0));
+        send(ws, committed(0, 0, 1, 'Yes.'));
+        send(ws, draft('', 1));
+        send(ws, draft('Yes.', 1));
+        send(ws, committed(1, 1, 2, 'Yes.'));
+      },
+      onEof: (ws) => done(ws, 2),
+    };
+    const result = streamTranscription({ model: provider().transcription(), audio: silence(0.3), inputAudioFormat: { type: 'audio/pcm', rate: 16000 } });
+    const partials: Array<{ id: string; text: string }> = [];
+    for await (const part of result.fullStream) if (part.type === 'transcript-partial') partials.push({ id: part.id ?? "", text: part.text });
+    expect(partials.map((p) => p.text)).toEqual(['Yes.', 'Yes.']);
+    expect(partials[0].id).not.toBe(partials[1].id);
+  });
+
   it('warns when VocalStack ends the session before the end of the audio', async () => {
     server.script = {
       onEof: (ws) => {
@@ -1074,6 +1093,51 @@ describe('clip order, download reasons and the language list', () => {
     expect(seen[0].get('x-team')).toBe('a');
     expect(seen[0].get('x-vocalstack-client')).toMatch(/^ai-sdk\//);
   });
+});
+
+describe('the order of translated text', () => {
+  const untranslated = (id: number, text: string): Frame => ({
+    type: 'transcript.sentence',
+    sentence: { sentenceId: id, status: 'closed', text, seqs: [id], speaker: 0, start: id, end: id + 1, language: 'en', translations: null },
+  });
+  const run = async () => {
+    const result = streamSpeechTranslation({ model: provider().speechTranslation(), audio: silence(0.2), inputAudioFormat: { type: 'audio/pcm', rate: 16000 }, targetLanguage: 'es', providerOptions: { vocalstack: { voice: false } } });
+    const deltas: Array<{ delta: string; at: number }> = [];
+    const t0 = Date.now();
+    for await (const part of result.fullStream) if (part.type === 'output-text-delta') deltas.push({ delta: part.delta, at: Date.now() - t0 });
+    return deltas;
+  };
+
+  it('sends translations in sentence order when a later one is translated first', async () => {
+    server.script = {
+      onReady: (ws) => {
+        send(ws, committed(0, 0, 1, 'One.'));
+        send(ws, committed(1, 1, 2, 'Two.'));
+        send(ws, untranslated(0, 'One.'));
+        send(ws, sentence(1, 'Two.', { es: 'Dos.' }));
+        setTimeout(() => send(ws, sentence(0, 'One.', { es: 'Uno.' })), 100);
+      },
+      onEof: (ws) => void setTimeout(() => done(ws, 2), 300),
+    };
+    const deltas = await run();
+    expect(deltas.map((d) => d.delta).join('')).toBe('Uno. Dos.');
+  });
+
+  it('does not hold later translations for more than five seconds behind one that never comes', async () => {
+    server.script = {
+      onReady: (ws) => {
+        send(ws, committed(0, 0, 1, 'One.'));
+        send(ws, committed(1, 1, 2, 'Two.'));
+        send(ws, untranslated(0, 'One.'));
+        send(ws, sentence(1, 'Two.', { es: 'Dos.' }));
+      },
+      onEof: (ws) => void setTimeout(() => done(ws, 2), 6500),
+    };
+    const deltas = await run();
+    expect(deltas.map((d) => d.delta)).toEqual(['Dos.']);
+    expect(deltas[0].at).toBeGreaterThan(4500);
+    expect(deltas[0].at).toBeLessThan(6500);
+  }, 15_000);
 });
 
 describe('the end of a session and option checks', () => {

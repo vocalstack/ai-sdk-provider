@@ -57,6 +57,7 @@ export function parseOutputAudioFormat(format: { type: string; rate?: number } |
 }
 
 const CLIP_TIMEOUT_MS = 30_000;
+const TRANSLATION_WAIT_MS = 5_000;
 const CLIP_MAX_BYTES = 16 * 1024 * 1024;
 
 export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV4 {
@@ -156,6 +157,7 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
     const pcm = output.kind === 'pcm' ? new OggOpusToPcm(output.rate, output.littleEndian) : null;
 
     let done = false;
+    let releaseTimer: ReturnType<typeof setTimeout> | undefined;
     const stream = new ReadableStream<SpeechTranslationModelV4StreamPart>({
       start: (controller) => {
         const enqueue = (part: SpeechTranslationModelV4StreamPart) => {
@@ -229,6 +231,29 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
           });
         };
 
+        const heldSince = new Map<number, number>();
+        const release = () => {
+          if (releaseTimer != null) clearTimeout(releaseTimer);
+          releaseTimer = undefined;
+          if (done) return;
+          const now = Date.now();
+          for (const s of transcript.orderedSentences()) {
+            if (spoken.has(s.sentenceId)) continue;
+            const closed = s.status === 'closed' && s.provisional !== true;
+            if (closed && translationOf(s) != null) {
+              speakSentence(s);
+              continue;
+            }
+            if (s.status !== 'closed') return;
+            if (s.text.trim() === '') continue;
+            const since = heldSince.get(s.sentenceId) ?? now;
+            heldSince.set(s.sentenceId, since);
+            if (now - since >= TRANSLATION_WAIT_MS) continue;
+            releaseTimer = setTimeout(release, since + TRANSLATION_WAIT_MS - now);
+            return;
+          }
+        };
+
         enqueue({ type: 'stream-start', warnings });
         const onFrame = (frame: ServerFrame) => {
           if (done) return;
@@ -238,7 +263,7 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
           if (change.kind === 'sentence') {
             const s = change.sentence;
             if (s.status !== 'closed' || s.provisional === true) return;
-            speakSentence(s);
+            release();
             return;
           }
           if (frame.type === 'transcript.voice') {
@@ -325,6 +350,7 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
               feed,
             });
             await audioChain;
+            if (releaseTimer != null) clearTimeout(releaseTimer);
             if (done) return;
             for (const s of transcript.orderedSentences()) if (s.status === 'closed') speakSentence(s);
             const early = endedEarlyError(end.doneReason);
@@ -399,6 +425,7 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
       },
       cancel: () => {
         done = true;
+        if (releaseTimer != null) clearTimeout(releaseTimer);
         cancelled.abort();
         cancelAudio(audio);
       },

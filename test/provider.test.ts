@@ -279,7 +279,7 @@ describe('streamTranscription', () => {
       for await (const part of result.fullStream) parts.push(part as never);
       const types = parts.map((p) => p.type);
       expect(types.filter((t) => t === 'transcript-final')).toHaveLength(2);
-      expect(parts.filter((p) => p.type === 'transcript-partial').map((p) => p.text)).toEqual(['Hel', 'Hello wor', '']);
+      expect(parts.filter((p) => p.type === 'transcript-partial').map((p) => p.text)).toEqual(['Hel', 'Hello wor']);
       expect(parts.filter((p) => p.type === 'transcript-delta').map((p) => p.delta).join('')).toBe('Hello world. Second line.');
       expect(parts.find((p) => p.type === 'transcript-final')).toMatchObject({ id: 'rs_0:0', text: 'Hello world.', startSecond: 0, endSecond: 1.2 });
       expect(await result.text).toBe('Hello, world. Second line.');
