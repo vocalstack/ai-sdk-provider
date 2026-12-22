@@ -1,6 +1,7 @@
 import { NoSuchModelError, type ProviderV4 } from '@ai-sdk/provider';
 import { loadApiKey, loadOptionalSetting, withoutTrailingSlash, type FetchFunction } from '@ai-sdk/provider-utils';
 import { abortError } from './errors';
+import { VERSION } from './version';
 import { MODEL_IDS, type VocalStackModelId } from './options';
 import type { VocalStackConfig } from './session';
 import { VocalStackSpeechTranslationModel } from './vocalstack-speech-translation-model';
@@ -27,6 +28,7 @@ const DEFAULT_BASE_URL = 'https://api.vocalstack.com';
 const DEFAULT_READY_DEADLINE_MS = 180_000;
 const LANGUAGES_TIMEOUT_MS = 5_000;
 const LANGUAGES_KEPT_MS = 60 * 60 * 1000;
+const LANGUAGES_RETRY_MS = 60 * 1000;
 
 export function createVocalStack(settings: VocalStackProviderSettings = {}): VocalStackProvider {
   const baseURLNow = () =>
@@ -48,7 +50,11 @@ export function createVocalStack(settings: VocalStackProviderSettings = {}): Voc
     const attempt = (async () => {
       try {
         const res = await f(`${baseURLNow()}/v1/languages`, {
-          headers: { ...settings.headers, accept: 'application/json' },
+          headers: {
+            ...Object.fromEntries(Object.entries(settings.headers ?? {}).filter(([k]) => k.toLowerCase() !== 'authorization')),
+            'x-vocalstack-client': `ai-sdk/${VERSION}`,
+            accept: 'application/json',
+          },
           signal: AbortSignal.timeout(LANGUAGES_TIMEOUT_MS),
         });
         if (!res.ok) return null;
@@ -60,7 +66,7 @@ export function createVocalStack(settings: VocalStackProviderSettings = {}): Voc
       }
     })();
     voiced = attempt.then((set) => {
-      if (set == null) voiced = null;
+      if (set == null) voicedAt = Date.now() - LANGUAGES_KEPT_MS + LANGUAGES_RETRY_MS;
       return set;
     });
     return voiced;

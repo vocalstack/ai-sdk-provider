@@ -11,7 +11,9 @@ export { VERSION } from './version';
 export {
   VocalStackAudioLostError,
   VocalStackClipDecodeError,
+  VocalStackClipFetchError,
   VocalStackEndedEarlyError,
   VocalStackNothingHeardError,
 } from './errors';
 export type { VocalStackSessionInfo } from './errors';
+export type { VocalStackConfig } from './session';

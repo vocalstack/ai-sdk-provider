@@ -21,7 +21,7 @@ export interface VocalStackConfig {
 export async function clientFor(
   config: VocalStackConfig,
   callHeaders: Record<string, string | undefined> | undefined,
-): Promise<{ client: VocalStack; headers: Record<string, string> }> {
+): Promise<{ client: VocalStack }> {
   const merged = withUserAgentSuffix(
     combineHeaders(await resolve(config.headers), callHeaders),
     `ai-sdk/vocalstack/${VERSION}`,
@@ -51,7 +51,7 @@ export async function clientFor(
     maxRetries: 0,
     readyDeadlineMs: config.readyDeadlineMs,
   });
-  return { client, headers: extra };
+  return { client };
 }
 
 export interface RunSessionArgs {
@@ -85,16 +85,18 @@ export async function runSession(args: RunSessionArgs): Promise<SessionEnd> {
     if (delivering) args.onFrame(frame);
     else early.push(frame);
   };
-  const connecting = client.realtime.connect(options, {
+  const connectOptions = {
     onFrame,
     readyDeadlineMs: args.readyDeadlineMs,
+    ...(abortSignal != null && { signal: abortSignal }),
     ...(args.refile != null && { refile: args.refile }),
     ...(args.onAudioLost != null && { onAudioLost: args.onAudioLost }),
     ...(args.onLoading != null && {
       onLoading: (stage: unknown) => args.onLoading!({ type: 'session.loading', stage }),
       onQueued: (queued: unknown) => args.onLoading!({ type: 'session.queued', ...(queued as Record<string, unknown>) }),
     }),
-  });
+  };
+  const connecting = client.realtime.connect(options, connectOptions);
   try {
     session = await untilAborted(connecting, abortSignal);
   } catch (e) {
@@ -125,7 +127,10 @@ export async function runSession(args: RunSessionArgs): Promise<SessionEnd> {
   try {
     args.onSession?.(session);
     delivering = true;
-    for (const frame of early.splice(0)) args.onFrame(frame);
+    for (const frame of early.splice(0)) {
+      if (args.onLoading != null && (frame.type === 'session.loading' || frame.type === 'session.queued')) continue;
+      args.onFrame(frame);
+    }
     let fed: unknown;
     let feedFailed = false;
     const stop = new AbortController();
@@ -133,7 +138,7 @@ export async function runSession(args: RunSessionArgs): Promise<SessionEnd> {
       ? Promise.resolve()
       : args.feed(session, stop.signal).catch((e) => {
           feedFailed = true;
-          fed = e instanceof VocalStackError ? toProviderError(e, url, options, session.sessionId) : e;
+          fed = e instanceof VocalStackError ? toProviderError(e, url, options, session.sessionId, args.refile === true ? false : undefined) : e;
           try {
             session.cancel();
           } catch {}

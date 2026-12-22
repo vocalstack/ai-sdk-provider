@@ -73,7 +73,7 @@ function privateV6(host: string): boolean {
 }
 
 export function localLink(url: URL): boolean {
-  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
   if (host === '' || host === 'localhost') return true;
   if (host.includes(':')) return privateV6(host);
   const v4 = ipv4(host);

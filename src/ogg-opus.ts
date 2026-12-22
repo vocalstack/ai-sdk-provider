@@ -69,6 +69,7 @@ export class OggOpusToPcm {
   readonly #decodeRate: number;
   readonly #littleEndian: boolean;
   #decoders = new Map<number, Decoder>();
+  #closed = false;
 
   constructor(rate: number, littleEndian = true) {
     this.#rate = rate;
@@ -92,8 +93,13 @@ export class OggOpusToPcm {
   }
 
   async decode(clip: Uint8Array): Promise<Uint8Array> {
+    if (this.#closed) throw new Error('the decoder is closed');
     const ogg = readOggOpus(clip);
     const decoder = await this.#decoder(ogg.channels);
+    if (this.#closed) {
+      this.close();
+      throw new Error('the decoder is closed');
+    }
     const scale = this.#decodeRate / 48000;
     const parts: Float32Array[] = [];
     let total = 0;
@@ -136,6 +142,7 @@ export class OggOpusToPcm {
   }
 
   close(): void {
+    this.#closed = true;
     for (const d of this.#decoders.values()) {
       try {
         d.free();

@@ -17,7 +17,7 @@ import {
   type VocalStackModelId,
   type VocalStackSpeechTranslationOptions,
 } from './options';
-import { VocalStackClipDecodeError, VocalStackNothingHeardError } from './errors';
+import { VocalStackClipDecodeError, VocalStackClipFetchError, VocalStackNothingHeardError } from './errors';
 import { audioLostError, cancelAudio, clientFor, endedEarlyError, liveFeed, liveAudioUnlocked, runSession, type VocalStackConfig } from './session';
 import { QUEUED_PARTS, LiveLines, Transcript } from './transcript';
 import { latencyModeOf } from './vocalstack-transcription-model';
@@ -235,7 +235,12 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
             if (!inline && (link == null || link === '')) return;
             const clipOf = async (): Promise<Uint8Array> => {
               if (inline) return convertBase64ToUint8Array(frame.audio!);
-              const res = await (config.fetch ?? globalThis.fetch)(new URL(link!, config.baseURL).href, { signal: abortSignal });
+              const at = new URL(link!, config.baseURL);
+              const own = at.origin === new URL(config.baseURL).origin && frame.oggUrl == null;
+              const res = await (config.fetch ?? globalThis.fetch)(at.href, {
+                signal: abortSignal,
+                ...(own && { headers: { authorization: `Bearer ${config.apiKey()}` } }),
+              });
               if (!res.ok) {
                 await res.body?.cancel().catch(() => {});
                 throw new Error(`the clip link answered ${res.status}`);
@@ -257,16 +262,18 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
             clips++;
             clipSeconds += Number.isFinite(frame.durationS) ? frame.durationS : 0;
             const id = `${sessionId}:s${frame.sentenceId}:${frame.part ?? 0}`;
-            if (pcm == null && inline) {
-              enqueue({ type: 'audio', id, audio: convertBase64ToUint8Array(frame.audio!), providerMetadata: { vocalstack: meta } });
-              return;
-            }
             const fetched = inline ? null : clipOf();
             fetched?.catch(() => {});
             audioChain = audioChain.then(async () => {
               if (done) return;
+              let clip: Uint8Array;
               try {
-                const clip = fetched != null ? await fetched : await clipOf();
+                clip = fetched != null ? await fetched : await clipOf();
+              } catch (e) {
+                enqueue({ type: 'error', error: new VocalStackClipFetchError(frame.sentenceId, e) });
+                return;
+              }
+              try {
                 const bytes = pcm == null ? clip : await pcm.decode(clip);
                 if (bytes.byteLength > 0) enqueue({ type: 'audio', id, audio: bytes, providerMetadata: { vocalstack: meta } });
               } catch (e) {

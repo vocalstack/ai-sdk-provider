@@ -73,6 +73,19 @@ export class VocalStackEndedEarlyError extends Error {
   }
 }
 
+export class VocalStackClipFetchError extends Error {
+  readonly name = 'VocalStackClipFetchError';
+  constructor(
+    readonly sentenceId: number,
+    cause: unknown,
+  ) {
+    super(
+      `VocalStack: the speech clip for sentence ${sentenceId} could not be fetched and was skipped: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+  }
+}
+
 export class VocalStackClipDecodeError extends Error {
   readonly name = 'VocalStackClipDecodeError';
   constructor(

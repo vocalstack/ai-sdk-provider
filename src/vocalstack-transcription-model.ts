@@ -39,6 +39,8 @@ import { QUEUED_PARTS, LiveLines, Transcript, type TranslationKeys } from './tra
 const DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024;
 const DOWNLOAD_REDIRECTS = 5;
 
+type DownloadFailure = 'dns' | 'scheme' | 'downgrade' | 'inside' | 'redirect_inside' | 'network' | 'bad_redirect' | 'too_many_redirects' | 'status';
+
 type GenerateOptions = Omit<TranscriptionModelV4CallOptions, 'audio' | 'mediaType'>;
 
 export function latencyModeOf(modelId: string): 'auto' | 'fast' | 'accuracy' {
@@ -237,13 +239,14 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
   async #downloadAndTranscribe(options: GenerateOptions & { audio: URL }, why: string, startsLocal = false): Promise<TranscriptionModelV4Result> {
     const url = options.audio.href;
     const f = this.config.fetch ?? globalThis.fetch;
-    const failed = (_cause: unknown, statusCode?: number, retryable = statusCode == null || statusCode >= 500) =>
+    const failed = (reason: DownloadFailure, statusCode?: number, retryable = statusCode == null || statusCode >= 500) =>
       new APICallError({
         message: 'Could not download the audio link.',
         url,
         requestBodyValues: {},
         ...(statusCode != null && { statusCode }),
         isRetryable: retryable,
+        data: { reason },
       });
     const inside = async (link: URL): Promise<boolean> => {
       try {
@@ -256,33 +259,36 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
               'downloadLinksLocally can download a public link only where the provider can look up the address it points to (Node.js 22.12 or later). Download the file yourself and pass its bytes.',
           });
         }
-        throw failed(e, undefined, (e as { code?: unknown })?.code === 'EAI_AGAIN');
+        throw failed('dns', undefined, (e as { code?: unknown })?.code === 'EAI_AGAIN');
       }
     };
     let at = options.audio;
     let previous: URL | undefined;
     let response: Response | undefined;
     for (let hop = 0; hop <= DOWNLOAD_REDIRECTS; hop++) {
-      const downgrade = previous?.protocol === 'https:' && at.protocol === 'http:';
-      if ((at.protocol !== 'https:' && at.protocol !== 'http:') || downgrade || (!startsLocal && (await inside(at)))) {
-        throw failed(undefined, response?.status, false);
-      }
+      if (at.protocol !== 'https:' && at.protocol !== 'http:') throw failed('scheme', response?.status, false);
+      if (previous?.protocol === 'https:' && at.protocol === 'http:') throw failed('downgrade', response?.status, false);
+      if (!startsLocal && (await inside(at))) throw failed(hop === 0 ? 'inside' : 'redirect_inside', response?.status, false);
       try {
         response = await f(at.href, { signal: options.abortSignal, redirect: 'manual' });
       } catch (e) {
         if (options.abortSignal?.aborted) throw e;
-        throw failed(e);
+        throw failed('network');
       }
       const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
       if (location == null) break;
       await response.body?.cancel().catch(() => {});
       previous = at;
-      at = new URL(location, at);
+      try {
+        at = new URL(location, at);
+      } catch {
+        throw failed('bad_redirect', response.status, false);
+      }
     }
-    if (response == null || (response.status >= 300 && response.status < 400)) throw failed(undefined, response?.status, false);
+    if (response == null || (response.status >= 300 && response.status < 400)) throw failed('too_many_redirects', response?.status, false);
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      throw failed(undefined, response.status);
+      throw failed('status', response.status);
     }
     const audio = await readResponseWithSizeLimit({ response, url, maxBytes: this.config.downloadMaxBytes ?? DOWNLOAD_MAX_BYTES });
     const result = await this.doGenerate({ ...options, audio, mediaType: response.headers.get('content-type') ?? 'application/octet-stream' });

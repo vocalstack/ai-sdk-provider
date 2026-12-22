@@ -997,3 +997,66 @@ describe('translations, options and clips', () => {
     expect(clips[0].byteLength).toBe(ogg.byteLength);
   });
 });
+
+describe('clip order, download reasons and the language list', () => {
+  it('keeps clips in order when some come inline and some as links', async () => {
+    server.media.set('/clip0.ogg', { type: 'audio/ogg', body: ogg });
+    server.script = {
+      onReady: (ws) => {
+        send(ws, committed(0, 0, 1, 'One.'));
+        send(ws, sentence(0, 'One.', { es: 'Uno.' }));
+        const linked = voice(0, ogg) as Record<string, unknown>;
+        delete linked.audio;
+        send(ws, { ...linked, type: 'transcript.voice', oggUrl: '/clip0.ogg' });
+        send(ws, committed(1, 1, 2, 'Two.'));
+        send(ws, sentence(1, 'Two.', { es: 'Dos.' }));
+        send(ws, voice(1, ogg));
+      },
+      onEof: (ws) => done(ws, 2),
+    };
+    const result = streamSpeechTranslation({
+      model: provider().speechTranslation(),
+      audio: silence(0.3),
+      inputAudioFormat: { type: 'audio/pcm', rate: 16000 },
+      targetLanguage: 'es',
+    });
+    const ids: string[] = [];
+    for await (const part of result.fullStream) if (part.type === 'audio') ids.push(String(part.id));
+    expect(ids).toEqual(['rs_0:s0:0', 'rs_0:s1:0']);
+  });
+
+  it('says why a download failed', async () => {
+    server.script = {
+      create: (options: Record<string, unknown>) =>
+        (options.input as { kind: string }).kind === 'url'
+          ? { status: 403, body: { code: 'forbidden', status: 403, message: 'off', data: { retryable: false, details: { link: 'off' } } } }
+          : undefined,
+      onEof: (ws) => done(ws, 1),
+    };
+    const fetch = (async (input: unknown, init?: RequestInit) => {
+      const u = String(input);
+      if (u.startsWith('https://media.example.com')) return new Response(null, { status: 302, headers: { location: 'http://[bad' } });
+      return globalThis.fetch(input as string, init);
+    }) as typeof globalThis.fetch;
+    const vs = createVocalStack({ apiKey: 'vs_key_test', baseURL: server.url, downloadLinksLocally: true, fetch });
+    const err = await vs.transcription().doGenerateFromUrl({ audio: new URL('https://media.example.com/a.mp3') }).catch((e) => e);
+    expect(APICallError.isInstance(err)).toBe(true);
+    expect(err.data).toEqual({ reason: 'bad_redirect' });
+  });
+
+  it('asks for the language list with the client header and never a second authorization', async () => {
+    const seen: Headers[] = [];
+    const fetch = (async (input: unknown, init?: RequestInit) => {
+      if (String(input).endsWith('/v1/languages')) seen.push(new Headers(init?.headers));
+      return globalThis.fetch(input as string, init);
+    }) as typeof globalThis.fetch;
+    server.script = { onReady: (ws) => { send(ws, committed(0, 0, 1, 'Hi.')); send(ws, sentence(0, 'Hi.', { es: 'Hola.' })); }, onEof: (ws) => done(ws, 1) };
+    const vs = createVocalStack({ apiKey: 'vs_key_test', baseURL: server.url, fetch, headers: { Authorization: 'Bearer other', 'x-team': 'a' } });
+    const result = streamSpeechTranslation({ model: vs.speechTranslation(), audio: silence(0.2), inputAudioFormat: { type: 'audio/pcm', rate: 16000 }, targetLanguage: 'es' });
+    for await (const _ of result.fullStream);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].get('authorization')).toBeNull();
+    expect(seen[0].get('x-team')).toBe('a');
+    expect(seen[0].get('x-vocalstack-client')).toMatch(/^ai-sdk\//);
+  });
+});
