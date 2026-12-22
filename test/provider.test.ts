@@ -551,7 +551,7 @@ describe('streamSpeechTranslation', () => {
     const result = streamSpeechTranslation({
       model: provider().speechTranslation(),
       audio: pcmStream(1, 16000, 3200),
-      inputAudioFormat: { type: 'audio/pcm' },
+      inputAudioFormat: { type: 'audio/pcm', rate: 16000 },
       targetLanguage: 'af',
     });
     expect(await result.translationText).toBe('Hallo.');
@@ -570,7 +570,7 @@ describe('streamSpeechTranslation', () => {
     const result = streamSpeechTranslation({
       model: provider().speechTranslation(),
       audio: pcmStream(1, 16000, 3200),
-      inputAudioFormat: { type: 'audio/pcm' },
+      inputAudioFormat: { type: 'audio/pcm', rate: 16000 },
       targetLanguage: 'fr',
       providerOptions: { vocalstack: { voice: false } },
     });

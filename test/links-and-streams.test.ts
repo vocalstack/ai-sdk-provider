@@ -435,7 +435,7 @@ describe('sessions, retries and output', () => {
     const result = streamSpeechTranslation({
       model: provider().speechTranslation(),
       audio: silence(0.3),
-      inputAudioFormat: { type: 'audio/pcm' },
+      inputAudioFormat: { type: 'audio/pcm', rate: 16000 },
       outputAudioFormat: { type: 'audio/ogg', rate: 16000 },
       targetLanguage: 'es',
     });
@@ -458,7 +458,7 @@ describe('sessions, retries and output', () => {
     const result = streamSpeechTranslation({
       model: provider().speechTranslation(),
       audio: silence(0.3),
-      inputAudioFormat: { type: 'audio/pcm' },
+      inputAudioFormat: { type: 'audio/pcm', rate: 16000 },
       targetLanguage: 'es',
       providerOptions: { vocalstack: { voiceCloning: true } },
     });
@@ -921,5 +921,79 @@ describe('languages, crop, start-up and reserved addresses', () => {
 
   it('names the model kind in an unknown model error', () => {
     expect(() => provider().speechTranslation('nova' as never)).toThrow(/speech translation model 'nova'/);
+  });
+});
+
+describe('translations, options and clips', () => {
+  const sentenceFrame = (id: number, text: string, translations: Record<string, string>) => sentence(id, text, translations);
+
+  it('returns live translations with the finish metadata, from sentence frames as the server sends them', async () => {
+    server.script = {
+      onReady: (ws) => {
+        send(ws, committed(0, 0, 1, 'Good morning.'));
+        send(ws, sentenceFrame(0, 'Good morning.', { es: 'Buenos días.' }));
+      },
+      onEof: (ws) => done(ws, 1),
+    };
+    const result = streamTranscription({
+      model: provider().transcription(),
+      audio: silence(0.3),
+      inputAudioFormat: { type: 'audio/pcm', rate: 16000 },
+      providerOptions: { vocalstack: { translate: ['es-MX'] } },
+    });
+    for await (const _ of result.fullStream);
+    const meta = (await result.providerMetadata)?.vocalstack as { sentences: Array<{ translations: unknown }> };
+    expect(meta.sentences).toEqual([expect.objectContaining({ text: 'Good morning.', translations: { 'es-MX': 'Buenos días.' } })]);
+  });
+
+  it('refuses a mistyped crop field', async () => {
+    await expect(
+      transcribe({ model: provider().transcription(), audio: new Uint8Array(10).fill(1), providerOptions: { vocalstack: { crop: { startS: 30, ends: 90 } } } }),
+    ).rejects.toThrow();
+    expect(server.sessions).toHaveLength(0);
+  });
+
+  it('warns when PCM has no rate', async () => {
+    server.script = { onEof: (ws) => { send(ws, committed(0, 0, 1, 'Hi.')); done(ws, 1); } };
+    const { stream } = await provider().transcription().doStream({ audio: silence(0.1), inputAudioFormat: { type: 'audio/pcm' } });
+    const first = (await stream.getReader().read()).value as { type: string; warnings: Array<{ message?: string }> };
+    expect(first.warnings).toEqual([expect.objectContaining({ message: expect.stringMatching(/read as 16 kHz/) })]);
+  });
+
+  it('warns when a file had no speech', async () => {
+    server.script = { onEof: (ws) => done(ws, 1) };
+    const result = await provider().transcription().doGenerate({ audio: new Uint8Array(10).fill(1), mediaType: 'audio/mpeg' });
+    expect(result.text).toBe('');
+    expect(result.warnings).toEqual([expect.objectContaining({ message: expect.stringMatching(/heard no speech/) })]);
+  });
+
+  it('does not treat object keys as language codes', async () => {
+    server.script = { onEof: (ws) => { send(ws, committed(0, 0, 1, 'Hi.')); done(ws, 1); } };
+    await transcribe({ model: provider().transcription(), audio: new Uint8Array(10).fill(1), providerOptions: { vocalstack: { spokenLanguage: 'constructor' } } });
+    expect(server.sessions[0].options.spokenLanguage).toBe('constructor');
+  });
+
+  it('fetches a speech clip sent as a link', async () => {
+    server.media.set('/clip.ogg', { type: 'audio/ogg', body: ogg });
+    server.script = {
+      onReady: (ws) => {
+        send(ws, committed(0, 0, 1, 'Hello.'));
+        send(ws, sentence(0, 'Hello.', { es: 'Hola.' }));
+        const frame = voice(0, ogg) as Record<string, unknown>;
+        delete frame.audio;
+        send(ws, { ...frame, type: 'transcript.voice', oggUrl: '/clip.ogg' });
+      },
+      onEof: (ws) => done(ws, 1),
+    };
+    const result = streamSpeechTranslation({
+      model: provider().speechTranslation(),
+      audio: silence(0.3),
+      inputAudioFormat: { type: 'audio/pcm', rate: 16000 },
+      targetLanguage: 'es',
+    });
+    const clips: Uint8Array[] = [];
+    for await (const part of result.fullStream) if (part.type === 'audio') clips.push(part.audio as Uint8Array);
+    expect(clips).toHaveLength(1);
+    expect(clips[0].byteLength).toBe(ogg.byteLength);
   });
 });

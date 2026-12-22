@@ -82,6 +82,8 @@ With `downloadLinksLocally: true` the provider downloads it from where your code
 
 A link VocalStack refused as private also counts against your account, and enough of them switch links off; check the links you pass on.
 
+If VocalStack hears no speech in a file, `transcribe()` returns empty text with a warning.
+
 If VocalStack ends a session before the end of the audio (it reached the longest allowed length, say), `transcribe()` returns what was heard with a warning, and `providerMetadata.vocalstack.doneReason` says why.
 
 ### Options
@@ -161,13 +163,15 @@ Input formats:
 | `audio/pcmu`, `audio/basic` | G.711 μ-law, as phone systems send it (default 8 kHz) |
 | `audio/pcma` | G.711 A-law (default 8 kHz) |
 
-The rate may also be given in the type, as in `audio/pcm;rate=24000`; `inputAudioFormat.rate` wins when both are set. Audio must be mono: a type with `channels` other than 1 is refused, and so is any other parameter (`encoding=float32`, say), since only the type says how the samples are written. The provider converts the audio to 16 kHz on your side; this costs more CPU the higher the rate (a few hundredths of a second per second of 192 kHz audio on a laptop), so prefer 16 to 48 kHz.
+The rate may also be given in the type, as in `audio/pcm;rate=24000`; `inputAudioFormat.rate` wins when both are set. PCM with no rate is read as 16 kHz, with a warning in `stream-start`: set the rate your audio really has. Audio must be mono: a type with `channels` other than 1 is refused, and so is any other parameter (`encoding=float32`, say), since only the type says how the samples are written. The provider converts the audio to 16 kHz on your side; this costs more CPU the higher the rate (a few hundredths of a second per second of 192 kHz audio on a laptop), so prefer 16 to 48 kHz.
 
 Live audio goes up as 16 kHz 32-bit float PCM, about 512 kbit/s per stream, whatever the input format.
 
 The provider reads the audio no further than 10 seconds ahead of real time, counted from when you start the stream, in half-second pieces: audio that piled up while the session was starting goes out at once, and a recorded file passed as a live stream is sent at about the speed it plays without blocking your app.
 
 `stream-start` comes at once, before VocalStack has a machine ready, which can take up to `readyDeadlineMs`. With `includeRawChunks: true`, `raw` parts carry the start-up progress (`session.loading` with its `stage`, `session.queued` with your place in line) before the first transcript frames. If no machine is ready in time, the call fails and the AI SDK does not retry it.
+
+With `translate`, the translations come with the stream's end, in `providerMetadata.vocalstack.sentences` (each sentence with its `translations`, under the tags you asked for). To get translated text line by line while someone speaks, use `streamSpeechTranslation()` with `voice: false`.
 
 VocalStack can correct a line after it was sent, when later words change its meaning or it turns out another speaker said it. The stream's final lines are not changed afterwards; `result.text`, `result.segments` and `providerMetadata.vocalstack.segments` include the corrections.
 
@@ -212,7 +216,7 @@ Translated speech starts once VocalStack has a machine ready to read it for the 
 | Option | Meaning |
 | --- | --- |
 | `voice` | `false` for text only |
-| `voiceCloning` | Read each speaker in their own cloned voice, where they consented |
+| `voiceCloning` | Read each speaker in their own cloned voice, where they consented. A clip in a cloned voice has `providerMetadata.vocalstack.cloned: true`: tell your listeners that it is synthetic speech in that speaker's voice |
 | `speakerLabels` | `auto`, `on` or `off` |
 
 ## Errors
@@ -222,6 +226,8 @@ Failures are `APICallError`s with a plain message and `data.code` (for example `
 ## Pricing
 
 VocalStack bills the seconds of audio transcribed; translation and translated speech are included. `transcribe()` (files and links) is billed at the file rate and live streams at the live rate; a cropped file or link is billed for its whole length. On Pay as you go each session is billed at least 5 minutes, so many short `transcribe()` calls cost more than one long one; Premium and Enterprise plans have no minimum. See [pricing](https://www.vocalstack.com/pricing).
+
+`usage.audioSeconds` is the audio heard, not what is billed: a cropped file is billed for its whole length, and the Pay as you go minimum applies.
 
 VocalStack stores nothing from these sessions: no audio, no transcript.
 

@@ -9,7 +9,7 @@ import {
 } from '@ai-sdk/provider';
 import { convertBase64ToUint8Array, parseProviderOptions } from '@ai-sdk/provider-utils';
 import type { ServerFrame, SessionOptions } from '@vocalstack/js-sdk';
-import { InputConverter, parseInputAudioFormat, parseMediaType, liveAudio } from './audio';
+import { InputConverter, defaultedRateWarning, parseInputAudioFormat, parseMediaType, liveAudio } from './audio';
 import { fromVocalStackLanguage, separatorFor, toVocalStackLanguage } from './languages';
 import { OggOpusToPcm } from './ogg-opus';
 import {
@@ -117,6 +117,8 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
         details: 'No translated speech is made in this stream, so outputAudioFormat is not used.',
       });
     }
+    const unrated = defaultedRateWarning(options.inputAudioFormat);
+    if (unrated != null) warnings.push(unrated);
     const request: SessionOptions = {
       latencyMode,
       input: { kind: 'live' },
@@ -227,8 +229,19 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
             return;
           }
           if (frame.type === 'transcript.voice') {
-            if (frame.lang !== target || frame.audio == null || frame.audio === '') return;
-            const clip = convertBase64ToUint8Array(frame.audio);
+            if (frame.lang !== target) return;
+            const link = frame.oggUrl ?? frame.url;
+            const inline = frame.audio != null && frame.audio !== '';
+            if (!inline && (link == null || link === '')) return;
+            const clipOf = async (): Promise<Uint8Array> => {
+              if (inline) return convertBase64ToUint8Array(frame.audio!);
+              const res = await (config.fetch ?? globalThis.fetch)(new URL(link!, config.baseURL).href, { signal: abortSignal });
+              if (!res.ok) {
+                await res.body?.cancel().catch(() => {});
+                throw new Error(`the clip link answered ${res.status}`);
+              }
+              return new Uint8Array(await res.arrayBuffer());
+            };
             const meta: JSONObject = {
               sentenceId: frame.sentenceId,
               part: frame.part ?? 0,
@@ -244,14 +257,17 @@ export class VocalStackSpeechTranslationModel implements SpeechTranslationModelV
             clips++;
             clipSeconds += Number.isFinite(frame.durationS) ? frame.durationS : 0;
             const id = `${sessionId}:s${frame.sentenceId}:${frame.part ?? 0}`;
-            if (pcm == null) {
-              enqueue({ type: 'audio', id, audio: clip, providerMetadata: { vocalstack: meta } });
+            if (pcm == null && inline) {
+              enqueue({ type: 'audio', id, audio: convertBase64ToUint8Array(frame.audio!), providerMetadata: { vocalstack: meta } });
               return;
             }
+            const fetched = inline ? null : clipOf();
+            fetched?.catch(() => {});
             audioChain = audioChain.then(async () => {
               if (done) return;
               try {
-                const bytes = await pcm.decode(clip);
+                const clip = fetched != null ? await fetched : await clipOf();
+                const bytes = pcm == null ? clip : await pcm.decode(clip);
                 if (bytes.byteLength > 0) enqueue({ type: 'audio', id, audio: bytes, providerMetadata: { vocalstack: meta } });
               } catch (e) {
                 enqueue({ type: 'error', error: new VocalStackClipDecodeError(frame.sentenceId, e) });

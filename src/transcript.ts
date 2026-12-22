@@ -237,6 +237,19 @@ export class Transcript {
     }));
   }
 
+  metadataSentences(): JSONObject[] {
+    return this.orderedSentences().map((s) => ({
+      sentenceId: s.sentenceId,
+      start: s.start,
+      end: s.end,
+      text: s.text,
+      speaker: s.speaker,
+      ...this.speakerFields(s.speaker),
+      ...(s.language != null && { language: fromVocalStackLanguage(s.language) }),
+      ...(s.translations != null && { translations: s.translations }),
+    }));
+  }
+
   speakerCount(): number {
     const speakers = new Set<string>();
     for (const line of this.lines.values()) {

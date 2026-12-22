@@ -289,3 +289,12 @@ export function liveAudio(audio: unknown): ReadableStream<Uint8Array | string> {
       'Live audio must be a ReadableStream of Uint8Array or base64 string chunks; wrap an async iterable in a ReadableStream first (see the README).',
   });
 }
+
+export function defaultedRateWarning(format: { type: string; rate?: number } | undefined): { type: 'other'; message: string } | undefined {
+  const media = parseMediaType(format?.type);
+  if ((media.type !== 'audio/pcm' && media.type !== 'audio/l16') || format?.rate != null || media.rate != null) return undefined;
+  return {
+    type: 'other',
+    message: `No sample rate was given for ${media.type}, so the audio is read as 16 kHz. If it is recorded at another rate (24 kHz is common), set inputAudioFormat.rate or the transcript will be wrong.`,
+  };
+}

@@ -12,7 +12,7 @@ import {
 } from '@ai-sdk/provider';
 import { convertBase64ToUint8Array, parseProviderOptions, readResponseWithSizeLimit } from '@ai-sdk/provider-utils';
 import { VocalStackError, type ServerFrame, type SessionOptions } from '@vocalstack/js-sdk';
-import { InputConverter, parseInputAudioFormat, liveAudio } from './audio';
+import { InputConverter, defaultedRateWarning, parseInputAudioFormat, liveAudio } from './audio';
 import { LinkLookupUnavailable, localLink, pointsInside, resolvesInside } from './links';
 import { fromVocalStackLanguage, toVocalStackLanguage } from './languages';
 import {
@@ -122,6 +122,9 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
     const sentences = transcript.orderedSentences();
     const early = endedEarly(end.doneReason);
     if (early != null) warnings.push({ type: 'other', message: early });
+    if (transcript.text() === '') {
+      warnings.push({ type: 'other', message: `VocalStack heard no speech in session ${end.sessionId}.` });
+    }
     if (granularities?.includes('word') && transcript.words().length === 0) {
       warnings.push({
         type: 'unsupported',
@@ -146,18 +149,7 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
           speakers: transcript.speakerCount(),
           ...(transcript.speakerList().length > 0 && { speakerLabels: transcript.speakerList() }),
           segments: transcript.metadataSegments(),
-          ...(request.translate != null && {
-            sentences: sentences.map((s) => ({
-              sentenceId: s.sentenceId,
-              start: s.start,
-              end: s.end,
-              text: s.text,
-              speaker: s.speaker,
-              ...transcript.speakerFields(s.speaker),
-              ...(s.language != null && { language: fromVocalStackLanguage(s.language) }),
-              ...(s.translations != null && { translations: s.translations }),
-            })),
-          }),
+          ...(request.translate != null && { sentences: transcript.metadataSentences() }),
           ...(end.stats != null && { stats: end.stats as unknown as JSONObject }),
         },
       },
@@ -288,7 +280,10 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
       at = new URL(location, at);
     }
     if (response == null || (response.status >= 300 && response.status < 400)) throw failed(undefined, response?.status, false);
-    if (!response.ok) throw failed(undefined, response.status);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw failed(undefined, response.status);
+    }
     const audio = await readResponseWithSizeLimit({ response, url, maxBytes: this.config.downloadMaxBytes ?? DOWNLOAD_MAX_BYTES });
     const result = await this.doGenerate({ ...options, audio, mediaType: response.headers.get('content-type') ?? 'application/octet-stream' });
     return { ...result, warnings: [...result.warnings, { type: 'other', message: why }] };
@@ -313,6 +308,8 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
         message: 'crop applies to files and links only; a live stream is transcribed from its first chunk to its last.',
       });
     }
+    const unrated = defaultedRateWarning(options.inputAudioFormat);
+    if (unrated != null) warnings.push(unrated);
     const request: SessionOptions = {
       ...base,
       input: { kind: 'live' },
@@ -413,6 +410,7 @@ export class VocalStackTranscriptionModel implements TranscriptionModelV4 {
                   speakers: transcript.speakerCount(),
                   ...(transcript.speakerList().length > 0 && { speakerLabels: transcript.speakerList() }),
                   segments: transcript.metadataSegments(),
+                  ...(request.translate != null && { sentences: transcript.metadataSentences() }),
                   ...(retracted.size > 0 && { retracted: [...retracted] }),
                   ...(end.stats != null && { stats: end.stats as unknown as JSONObject }),
                 },

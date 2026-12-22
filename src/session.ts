@@ -1,7 +1,7 @@
 import { combineHeaders, resolve, withUserAgentSuffix, type FetchFunction } from '@ai-sdk/provider-utils';
 import { InvalidArgumentError } from '@ai-sdk/provider';
 import { convertBase64ToUint8Array } from '@ai-sdk/provider-utils';
-import { VocalStack, type AudioLost, type RealtimeSession, type ServerFrame, type SessionOptions } from '@vocalstack/js-sdk';
+import { VocalStack, VocalStackError, type AudioLost, type RealtimeSession, type ServerFrame, type SessionOptions } from '@vocalstack/js-sdk';
 import type { InputConverter } from './audio';
 import { VocalStackAudioLostError, VocalStackEndedEarlyError, abortError, toProviderError } from './errors';
 import { VERSION } from './version';
@@ -133,7 +133,7 @@ export async function runSession(args: RunSessionArgs): Promise<SessionEnd> {
       ? Promise.resolve()
       : args.feed(session, stop.signal).catch((e) => {
           feedFailed = true;
-          fed = e;
+          fed = e instanceof VocalStackError ? toProviderError(e, url, options, session.sessionId) : e;
           try {
             session.cancel();
           } catch {}

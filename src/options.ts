@@ -18,6 +18,7 @@ const transcriptionOptions = () =>
           startS: z.number().min(0).nullish(),
           endS: z.number().positive().nullish(),
         })
+        .strict()
         .nullish(),
     })
     .strict();
