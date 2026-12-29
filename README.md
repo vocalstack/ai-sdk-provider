@@ -12,7 +12,7 @@
 npm install @vocalstack/ai-sdk-provider ai
 ```
 
-Needs Node.js 22.12+ and AI SDK 7.1.4+. The package is ESM only. Speech translation uses the AI SDK's experimental speech translation API, which may change between AI SDK releases.
+Needs Node.js 22.12+ and AI SDK 7.1.4+. The package is ESM only: in a new project, run `npm pkg set type=module` or name your files `.mts`. Speech translation uses the AI SDK's experimental speech translation API, which may change between AI SDK releases.
 
 Create an API key in the [VocalStack Dashboard](https://app.vocalstack.com) under **Developers** and set it as `VOCALSTACK_API_KEY`. Then import the default provider:
 
@@ -36,6 +36,9 @@ const { text, segments, language, durationInSeconds } = await transcribe({
 Pass a URL instead and VocalStack downloads it:
 
 ```ts
+import { transcribe } from 'ai';
+import { vocalstack } from '@vocalstack/ai-sdk-provider';
+
 const { text } = await transcribe({
   model: vocalstack.transcription(),
   audio: new URL('https://www.nasa.gov/wp-content/uploads/2015/01/590325main_ringtone_kennedy_WeChoose.mp3'),
@@ -63,6 +66,7 @@ const result = streamTranscription({
 for await (const part of result.fullStream) {
   if (part.type === 'transcript-partial') console.log('draft:', part.text);
   if (part.type === 'transcript-final') console.log('final:', part.text);
+  if (part.type === 'error') console.error(part.error);
 }
 
 console.log(await result.text);
@@ -131,8 +135,11 @@ for await (const part of result.fullStream) {
   if (part.type === 'source-transcript-final') console.log('original:', part.text);
   if (part.type === 'output-text-final') console.log('translation:', part.text);
   if (part.type === 'audio') play(part.audio);
+  if (part.type === 'error') console.error(part.error);
 }
 ```
+
+Clips can arrive faster than they play, so have `play` queue them and play one after another.
 
 Each speaker's translated words are read in a stock voice that suits them. A speaker's first lines may use a different voice until VocalStack has heard enough of them. With `voiceCloning: true`, saved speakers listed in `identifySpeakers` who consented are read in their own cloned voice. Clips in a cloned voice have `providerMetadata.vocalstack.cloned: true`; tell your listeners the audio is synthetic.
 
@@ -146,7 +153,7 @@ Output formats (`outputAudioFormat.type`):
 
 Good to know:
 
-- Translated speech can take a minute or more to start, so a short session may end with text but no audio. `providerMetadata.vocalstack.voiceStatus` says why.
+- Translated speech can take a minute or more to start, so a short session may end with text but no audio. `providerMetadata.vocalstack.voiceStatus` lists what VocalStack reported about the voices along the way, such as `preparing`. Entries stay in the list after the voices start.
 - Not every language has voices. Check `voice: true` at https://api.vocalstack.com/v1/languages. For other languages you get text and a warning.
 - A clip that can't be decoded or fetched is skipped with an `error` part (`VocalStackClipDecodeError`, `VocalStackClipFetchError`), and the stream goes on.
 - Translated text comes in sentence order.
@@ -166,9 +173,14 @@ Good to know:
 Pass options under `providerOptions.vocalstack`. Unknown option names are refused, so a typo fails right away.
 
 ```ts
-await transcribe({
+import { transcribe } from 'ai';
+import { vocalstack } from '@vocalstack/ai-sdk-provider';
+import { readFile } from 'node:fs/promises';
+
+const { text, words, providerMetadata } = await transcribe({
   model: vocalstack.transcription('accuracy'),
-  audio,
+  audio: await readFile('meeting.mp3'),
+  timestampGranularities: ['word'],
   providerOptions: {
     vocalstack: {
       spokenLanguage: 'ro',
@@ -178,7 +190,11 @@ await transcribe({
     },
   },
 });
+
+console.log(providerMetadata?.vocalstack?.sentences);
 ```
+
+`timestampGranularities` is an argument of `transcribe()` itself, not a VocalStack option.
 
 ### Transcription options
 
@@ -207,7 +223,7 @@ Language tags may include a region (`en-US`). VocalStack uses the language part 
 
 ## Results
 
-- **Segments** always have times. Ask for `timestampGranularities: ['word']` to get word timings in `words`; a warning says when none were sent.
+- **Segments** always have times. Pass `timestampGranularities: ['word']` to `transcribe()` to get word timings in `words`; a warning says when none were sent.
 - **Speakers.** Each segment and line has `speaker` (a raw index), and once known, `speakerNumber` and `speakerName` (for a recognised saved speaker). Show `speakerName`, else "Speaker `speakerNumber`".
 - **`providerMetadata.vocalstack`** holds the session id, each segment's speaker and language, the speaker count (`speakers`, `speakerLabels`), and with `translate`, `sentences`: each sentence with its times, speaker and `translations` by language.
 
