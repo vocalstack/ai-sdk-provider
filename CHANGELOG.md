@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.1 (unreleased)
+## 0.0.1 (2026-12-29)
 
 - Transcription with `transcribe()`: files, and links that VocalStack fetches itself.
 - Live transcription with `streamTranscription()`: 16-bit PCM (little- or big-endian) at 8 to 192 kHz, G.711 μ-law and A-law.

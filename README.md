@@ -8,8 +8,6 @@
 
 ## Install
 
-> Not on npm yet: the first release, 0.0.1, is coming soon.
-
 ```bash
 npm install @vocalstack/ai-sdk-provider ai
 ```
